@@ -276,5 +276,20 @@ local sh = boot("SHAMAN", { 331, 526 })
 check(sh.HealAssistMode() == "heal", "Shaman -> heal mode")
 check(sh.db.global.healAssist.classes.SHAMAN.binds["|1"].kind == "auto", "healer clicks unchanged")
 
+-- a Shaman who had added Riptide as a spell of their own: folded into the built-in Riptide, clicks moved
+CLASS = "SHAMAN"
+local sr = newS()
+sr.db.global.healAssist = { classes = { SHAMAN = { custom = { { id = 1239243, name = "Riptide" } },
+  binds = { ["|1"] = { kind = "auto", key = "HW" }, ["alt|1"] = { kind = "smart", key = "X1239243" } } } } }
+_G.CC_HealAssistGroup, _G.CC_HealAssistAnchor = nil, nil
+assert(loadfile(FILE))("CommandCenter", sr); sr.listen("LOGIN")
+local sc = sr.db.global.healAssist.classes.SHAMAN
+check(#sc.custom == 0 and sc.binds["alt|1"].key == "RT", "own Riptide folded into the built-in one, its click moved to it")
+check(anyPrinted(sr, "built in now"), "tells the player once")
+-- heal-over-time timers per class (Mine): Paladin has none, Shaman has Riptide, Druid has Wild Growth
+for _, c in ipairs({ { "PALADIN", false }, { "SHAMAN", true }, { "DRUID", true }, { "PRIEST", true } }) do
+  local s = boot(c[1], {})
+  check(s.HealAssistHotsMine() == c[2], c[1] .. (c[2] and " has" or " has no") .. " heal over time of its own")
+end
 print(errors == 0 and "ALL PASSED (modes)" or (errors .. " FAILED (modes)"))
 os.exit(errors == 0 and 0 or 1)

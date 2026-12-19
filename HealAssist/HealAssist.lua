@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 31
+local REV = 32
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -50,6 +50,7 @@ local SPELLS = {
   HW    = { class = "SHAMAN",  name = "Healing Wave",        ids = { 331, 332, 547, 913, 939, 959, 8005, 10395, 10396, 25357 } },
   LHW   = { class = "SHAMAN",  name = "Lesser Healing Wave", ids = { 8004, 8008, 8010, 10466, 10467, 10468 } },
   CH    = { class = "SHAMAN",  name = "Chain Heal",          ids = { 1064, 10622, 10623 }, group = "chain", jumps = 3 },
+  RT    = { class = "SHAMAN",  name = "Riptide",             hot = true, ids = { 1239242, 1239243 } },     -- WoW Forever
   LH    = { class = "PRIEST",  name = "Lesser Heal",         ids = { 2050, 2052, 2053 } },
   HEAL  = { class = "PRIEST",  name = "Heal",                ids = { 2054, 2055, 6063, 6064 } },
   GH    = { class = "PRIEST",  name = "Greater Heal",        ids = { 2060, 10963, 10964, 10965, 25314 } },
@@ -58,11 +59,15 @@ local SPELLS = {
   POH   = { class = "PRIEST",  name = "Prayer of Healing",   ids = { 596, 996, 10960, 10961, 25316 }, group = "party", jumps = 5 },
   HT    = { class = "DRUID",   name = "Healing Touch",       ids = { 5185, 5186, 5187, 5188, 5189, 6778, 8903, 9758, 9888, 9889, 25297 } },
   RG    = { class = "DRUID",   name = "Regrowth",            hot = true, ids = { 8936, 8938, 8939, 8940, 8941, 9750, 9856, 9857, 9858 } },
+  WG    = { class = "DRUID",   name = "Wild Growth",         hot = true, ids = { 1238214, 1238215 } },     -- WoW Forever
   REJ   = { class = "DRUID",   name = "Rejuvenation",        hot = true, ids = { 774, 1058, 1430, 2090, 2091, 3627, 8910, 9839, 9840, 9841, 25299 } },
   HL    = { class = "PALADIN", name = "Holy Light",          ids = { 635, 639, 647, 1026, 1042, 3472, 10328, 10329, 25292 } },
   FOL   = { class = "PALADIN", name = "Flash of Light",      ids = { 19750, 19939, 19940, 19941, 19942, 19943 } },
 }
-local ORDER = { "HW", "LHW", "CH", "GH", "HEAL", "LH", "FH", "RENEW", "POH", "HT", "RG", "REJ", "HL", "FOL" }
+local ORDER = { "HW", "LHW", "CH", "RT", "GH", "HEAL", "LH", "FH", "RENEW", "POH", "HT", "RG", "REJ", "WG", "HL", "FOL" }
+-- auras that heal over time but aren't a spell above (other spell IDs of the same effect):
+-- Riptide / Wild Growth's Season of Discovery IDs, Prayer of Mending's buff on its target (Forever + SoD)
+local HOT_AURAS = { 408521, 408120, 1240848, 1240849, 401877 }
 S.HEALASSIST_SPELLS = SPELLS
 
 -- custom spells (any class) live in SPELLS too, keyed "X<spellID>", custom = true
@@ -1499,6 +1504,7 @@ local function hotIDs()
     S.HealAssistHotDirty = nil
     local set, n = {}, 0
     local function add(id) if id and not set[id] then set[id] = true; n = n + 1 end end
+    for _, id in ipairs(HOT_AURAS) do add(id) end
     for key, sp in pairs(SPELLS) do
       if sp.hot or sp.custom then
         for _, id in ipairs(sp.ids or EMPTY_W) do add(id) end
@@ -2404,6 +2410,28 @@ syncCustom = function()
   customSynced = true
   local cls = myClass()
   for i = #customKeys, 1, -1 do SPELLS[customKeys[i]] = nil; customKeys[i] = nil end
+  -- a spell of your own that HealAssist now knows itself (Riptide, Wild Growth since r32): folded
+  -- into the built-in one, its clicks moved over, so it doesn't show twice
+  local list, c = CL().custom, CL()
+  for i = #list, 1, -1 do
+    local e = list[i]
+    local id, nm = tonumber(e.id), tostring(e.name or ""):lower()
+    local into
+    for _, k in ipairs(ORDER) do
+      local sp = SPELLS[k]
+      if sp.class == cls and not into then
+        if sp.name:lower() == nm then into = k end
+        for _, x in ipairs(sp.ids) do if x == id then into = k end end
+      end
+    end
+    if into then
+      table.remove(list, i)
+      for _, bd in pairs(c.binds or {}) do
+        if type(bd) == "table" and bd.key == "X" .. tostring(id) then bd.key = into end
+      end
+      if S.Print then S:Print("HealAssist: " .. SPELLS[into].name .. " is built in now - your own copy was folded into it (your clicks keep working).") end
+    end
+  end
   for _, e in ipairs(CL().custom) do
     local id = tonumber(e.id)
     if id then
@@ -3093,7 +3121,7 @@ local function buildDispels(p)
   local hh = UI:Text(p, "|cffffd100Heal over time|r", "normal"); hh:SetPoint("TOPLEFT", 16, y - 4); y = y - 24
   local function hotChanged() if test.on then placeTest() end; refreshAll() end
   p.h1 = UI:Check(p, "Show heal-over-time timers on the frames", L().hots, function(v) L().hots = v; hotChanged() end,
-    "Renew, Rejuvenation, Regrowth (every rank) and your own added spells: an icon with the time left, drawn by the game - also in combat.")
+    "Renew, Prayer of Mending, Rejuvenation, Regrowth, Wild Growth, Riptide (every rank) and your own added spells: an icon with the time left, drawn by the game - also in combat.")
   p.h1:SetPoint("TOPLEFT", 16, y); y = y - 28
   local wl = UI:Text(p, "Whose:", "small"); wl:SetPoint("TOPLEFT", 16, y - 5)
   p.hwho = UI:Dropdown(p, 150, { { value = "mine", text = "Mine" }, { value = "all", text = "Everyone's" } }, L().hotWho,

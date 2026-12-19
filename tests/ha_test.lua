@@ -211,7 +211,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 31, "revision line registered")
+check(S.rev == 32, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -467,7 +467,7 @@ check(anyBadge, "test frames show rank badges")
 check(tf[1].hpText.__text:find("%%") ~= nil, "test frame health text: " .. tostring(tf[1].hpText.__text))
 -- made-up heals over time with seconds left
 S.HealAssistFakeData(2).hotEnd = GetTime() + 9; S.HealAssistTestTick()
-check(not (tf[2].fakeHot and tf[2].fakeHot:IsShown()), "test mode: a Shaman on Mine sees no made-up heal over time (like the real frames)")
+check(tf[2].fakeHot and tf[2].fakeHot:IsShown(), "test mode: a Shaman (Riptide) on Mine sees a made-up heal over time")
 S.db.global.healAssist.look.hotWho = "all"; S.HealAssistTestTick()
 check(tf[2].fakeHot and tf[2].fakeHot:IsShown() and tonumber(tf[2].fakeHot.text.__text) ~= nil, "test frames show a heal-over-time timer: " .. tostring(tf[2].fakeHot and tf[2].fakeHot.text.__text))
 S.db.global.healAssist.look.hotWho = "mine"
@@ -693,12 +693,17 @@ C_Secrets = nil
 -- heal over time row
 local LK = S.db.global.healAssist.look
 AuraContainerInbound = { GetDefaultAuraDurationFormatter = function() return { fmt = true } end }
-check(LK.hots and LK.hotWho == "mine" and (b.haHots == nil or not b.haHots:IsShown()), "Shaman (no heals over time) + Mine: no row")
+S.HealAssistAuraWatch(b)
+local mineRow = b.haHots
+check(mineRow and mineRow:IsShown() and mineRow.__gfilter == "HELPFUL|PLAYER", "Shaman (Riptide) + Mine: a row with my own heals over time")
 LK.hotWho = "all"; S.HealAssistAuraWatch(b)
 local hc = b.haHots
-check(hc and hc:IsShown() and hc.__groupKey == "hahots" and hc.__gfilter == "HELPFUL", "Everyone's: a row with HELPFUL")
+check(hc and hc:IsShown() and hc.__groupKey == "hahots" and hc.__gfilter == "HELPFUL" and not mineRow:IsShown(), "Everyone's: a row with HELPFUL")
 local ids = hc and hc.__gopts.candidateFilters.includeSpellIDs or {}
-check(ids[139] and ids[25315] and ids[774] and ids[25299] and ids[8936] and not ids[331], "HoT row: only Renew / Rejuvenation / Regrowth ranks (not Healing Wave)")
+check(ids[139] and ids[25315] and ids[774] and ids[25299] and ids[8936] and not ids[331], "HoT row: Renew / Rejuvenation / Regrowth ranks (not Healing Wave)")
+check(ids[1239242] and ids[1239243] and ids[408521], "HoT row: Riptide (Forever + Season of Discovery IDs)")
+check(ids[1238214] and ids[1238215] and ids[408120], "HoT row: Wild Growth")
+check(ids[1240848] and ids[1240849] and ids[401877] and not ids[1240826], "HoT row: Prayer of Mending's buff (not the cast)")
 check(hc and hc.__gopts.maxFrameCount == 3 and hc.__gopts.layout.elementWidth == 14, "HoT row: 3 icons of 14 px")
 check(hc and hc.__unit == "party1", "HoT row pointed at the unit")
 local gb = hc and hc.__gbtn

@@ -9,7 +9,7 @@ if S.yield then return end
 S.Changelog = {
   { v = "next",
     added = {
-      "Heal-over-time timers: Renew, Rejuvenation and Regrowth show on each frame as a small icon with the seconds left - yours or everyone's, also in combat. Settings on the new Auras tab.",
+      "Heal-over-time timers: Riptide, Renew, Prayer of Mending, Rejuvenation, Regrowth and Wild Growth show on each frame as a small icon with the seconds left - yours or everyone's, also in combat. Settings on the new Auras tab. Riptide and Wild Growth can also be put on your clicks.",
     },
     changed = {
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",
