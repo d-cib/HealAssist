@@ -212,7 +212,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 33, "revision line registered")
+check(S.rev == 34, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -871,6 +871,60 @@ do
   r.when = "never"; fire("GROUP_ROSTER_UPDATE")
   check(rb.__w == LK.w, "raid mode 'never'")
   r.when = "raid"; fire("GROUP_ROSTER_UPDATE")
+end
+
+-- role icons in the top left (r34)
+do
+  local RAID = S.HealAssistRaid
+  local LK = S.db.global.healAssist.look
+  local rk = kid("party1")
+  rk.__shown = true
+  local roles = { party1 = "TANK" }
+  UnitGroupRolesAssigned = function(u) return roles[u] or "NONE" end
+  fire("PLAYER_REGEN_ENABLED"); S.HealAssistTick()
+  check(rk.roleIcon and rk.roleIcon.__shown and rk.haRoleK == "TANK", "roles: tank icon in the top left")
+  check(rk.haNameInset == LK.roleSize + 4, "roles: the name keeps clear of the icon (inset " .. tostring(rk.haNameInset) .. ")")
+  roles.party1 = "HEALER"; S.HealAssistTick()
+  check(rk.haRoleK == "TANK", "roles: read once and kept until the group changes (no lookups every tick)")
+  fire("PLAYER_ROLES_ASSIGNED"); S.HealAssistTick()
+  check(rk.haRoleK == "HEALER", "roles: healer icon follows the role")
+  roles.party1 = nil
+  GetPartyAssignment = function(what, u) return what == "MAINTANK" and u == "party1" end
+  fire("GROUP_ROSTER_UPDATE"); S.HealAssistTick()
+  check(rk.haRoleK == "MAINTANK" and rk.roleIcon.__shown, "roles: no role but raid main tank -> main tank icon")
+  GetPartyAssignment = function(what, u) return what == "MAINASSIST" and u == "party1" end
+  fire("GROUP_ROSTER_UPDATE"); S.HealAssistTick()
+  check(rk.haRoleK == "MAINASSIST", "roles: raid main assist icon")
+  GetPartyAssignment = nil; fire("GROUP_ROSTER_UPDATE"); S.HealAssistTick()
+  check(not rk.roleIcon.__shown, "roles: no role -> no icon")
+  -- a hidden (secret) role: no icon, no error
+  roles.party1 = SECRET
+  fire("PLAYER_ROLES_ASSIGNED")
+  local okS = pcall(S.HealAssistTick)
+  check(okS and not rk.roleIcon.__shown, "roles: a hidden role shows no icon and breaks nothing")
+  local T = RAID.ROLES
+  check(T.TANK[2] == 0 and T.TANK[3] == 19 / 64 and T.TANK[4] == 22 / 64 and T.TANK[5] == 41 / 64
+    and T.HEALER[2] == 20 / 64 and T.HEALER[4] == 1 / 64 and T.DAMAGER[4] == 22 / 64 and T.DAMAGER[5] == 41 / 64, "roles: Blizzard's small role icon coordinates")
+  roles.party1 = "TANK"; fire("PLAYER_ROLES_ASSIGNED"); S.HealAssistTick()
+  -- heal over time in the top left moves past the icon
+  LK.hotPos = "TOPLEFT"
+  rk.haHots, rk.haHotsSig, rk.haHotsBy, rk.haHotsP = nil, nil, nil, nil
+  S.HealAssistAuraWatch(rk)
+  check(rk.haHotsSig and rk.haHotsSig:find("TOPLEFT%+12"), "roles: HoT row in the top left sits after the icon: " .. tostring(rk.haHotsSig))
+  LK.hotMax = 6; S.HealAssistAuraWatch(rk)
+  local nIc = rk.haHots.__gopts.maxFrameCount
+  check(2 + 12 + 2 + nIc * (LK.hotSize + 2) <= rk.hp.__w + 2, "roles: HoT icons after the role icon still fit the bar (" .. nIc .. ")")
+  LK.hotMax = 3; S.HealAssistAuraWatch(rk)
+  LK.roles = false; S.HealAssistTick(); S.HealAssistAuraWatch(rk)
+  check(not rk.roleIcon.__shown and rk.haNameInset == 5 and rk.haHotsSig:find("TOPLEFT%+0"), "roles off: icon gone, name and HoT row back in the corner")
+  LK.roles = true
+  -- test mode shows made-up roles
+  S.HealAssistTest(true, 5); S.HealAssistTestTick()
+  local tf1
+  for _, f in ipairs(frames) do if f.fakeIndex == 1 and f.__shown then tf1 = f end end
+  check(tf1 and tf1.haRoleK == "TANK" and tf1.roleIcon.__shown, "roles: test mode's first person is a tank")
+  S.HealAssistTest(false)
+  UnitGroupRolesAssigned = nil
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

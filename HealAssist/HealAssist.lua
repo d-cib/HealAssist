@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 33
+local REV = 34
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -200,7 +200,7 @@ local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
   locked = true, marks = true, markNums = false, badge = true, combatBadge = true,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
-  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT",
+  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 12,
 }
 
 local function defaultBinds(cls)
@@ -965,6 +965,70 @@ function RAID.layoutMag()
   if not on then m:Hide() end
 end
 -- raid on/off follows the group (layout waits for the end of combat)
+-- role icons in the top-left corner: tank / healer / damage (group finder or raid roles),
+-- else the raid's main tank / main assist
+local ROLETEX = "Interface\\LFGFrame\\UI-LFG-ICON-PORTROLES"
+local ROLES = {
+  TANK = { ROLETEX, 0, 19 / 64, 22 / 64, 41 / 64 },
+  HEALER = { ROLETEX, 20 / 64, 39 / 64, 1 / 64, 20 / 64 },
+  DAMAGER = { ROLETEX, 20 / 64, 39 / 64, 22 / 64, 41 / 64 },
+  MAINTANK = { "Interface\\GroupFrame\\UI-Group-MainTankIcon", 0, 1, 0, 1 },
+  MAINASSIST = { "Interface\\GroupFrame\\UI-Group-MainAssistIcon", 0, 1, 0, 1 },
+}
+RAID.ROLES = ROLES
+local roleCache = {}            -- unit -> role or false; cleared when the group or its roles change
+function RAID.roleReset() wipe(roleCache) end
+function RAID.role(u)
+  if not u then return nil end
+  local c = roleCache[u]
+  if c ~= nil then return c or nil end
+  c = RAID.roleRead(u)
+  roleCache[u] = c or false
+  return c
+end
+function RAID.roleRead(u)
+  if UnitGroupRolesAssigned then
+    local ok, r = pcall(UnitGroupRolesAssigned, u)
+    if ok and type(r) == "string" and not isSecret(r) and ROLES[r] then return r end
+  end
+  if GetPartyAssignment then
+    local ok, t = pcall(GetPartyAssignment, "MAINTANK", u)
+    if ok and not isSecret(t) and t == true then return "MAINTANK" end
+    ok, t = pcall(GetPartyAssignment, "MAINASSIST", u)
+    if ok and not isSecret(t) and t == true then return "MAINASSIST" end
+  end
+  return nil
+end
+-- the icon's size on this frame (0 = off)
+function RAID.roleSize(b)
+  local l = L()
+  if not l.roles then return 0 end
+  return max(8, min(tonumber(l.roleSize) or 12, floor((b:GetHeight() or 36) - 6)))
+end
+-- show / hide the icon and keep the name clear of it
+function RAID.paintRole(b, role)
+  local size = RAID.roleSize(b)
+  local t = (size > 0) and role and ROLES[role] or nil
+  if not b.roleIcon then
+    if not t then return end
+    b.roleIcon = b.over:CreateTexture(nil, "OVERLAY")
+  end
+  local ic = b.roleIcon
+  if not t then ic:Hide()
+  else
+    if b.haRoleK ~= role or b.haRoleS ~= size then
+      b.haRoleK, b.haRoleS = role, size
+      ic:SetTexture(t[1]); ic:SetTexCoord(t[2], t[3], t[4], t[5])
+      ic:SetSize(size, size); ic:ClearAllPoints(); ic:SetPoint("TOPLEFT", b, "TOPLEFT", 2, -2)
+    end
+    ic:Show()
+  end
+  local inset = (size > 0) and (size + 4) or 5            -- same on both sides: the name stays centred
+  if b.haNameInset ~= inset then
+    b.haNameInset = inset
+    b.name:ClearAllPoints(); b.name:SetPoint("TOP", 0, -6); b.name:SetPoint("LEFT", inset, 0); b.name:SetPoint("RIGHT", -inset, 0)
+  end
+end
 -- heal-over-time corner / size: party frames and raid frames each have their own
 local CORNER = { TOPLEFT = { 2, -2 }, TOPRIGHT = { -2, -2 }, BOTTOMLEFT = { 2, 2 }, BOTTOMRIGHT = { -2, 2 }, CENTER = { 0, 0 } }
 RAID.CORNERS = { { value = "TOPLEFT", text = "Top left" }, { value = "TOPRIGHT", text = "Top right" },
@@ -980,7 +1044,9 @@ function RAID.hotSpot(b, forTest)
 end
 function RAID.placeCorner(f, b, pos)
   local o = CORNER[pos] or CORNER.TOPLEFT
-  f:SetPoint(pos, b.hp or b, pos, o[1], o[2])
+  local x = o[1]
+  if pos == "TOPLEFT" then local rs = RAID.roleSize(b); if rs > 0 then x = x + rs + 2 end end   -- after the role icon
+  f:SetPoint(pos, b.hp or b, pos, x, o[2])
 end
 RAID.lastOn = nil
 function RAID.check()
@@ -1792,7 +1858,9 @@ local function hotLook(b)
   local l = L()
   local pos, want = RAID.hotSpot(b)                 -- party and raid frames each have their own corner / size
   local size = max(8, min(want, floor((b:GetHeight() or 36) - 6)))
-  local room = max(1, floor(((b.hp and b.hp:GetWidth() or b:GetWidth() or 90) - 4) / (size + 2)))
+  local width = (b.hp and b.hp:GetWidth() or b:GetWidth() or 90) - 4
+  if pos == "TOPLEFT" then local rs = RAID.roleSize(b); if rs > 0 then width = width - rs - 2 end end   -- after the role icon
+  local room = max(1, floor(width / (size + 2)))
   return size, max(1, min(6, l.hotMax or 3, room)), (l.hotWho == "all") and "HELPFUL" or "HELPFUL|PLAYER", pos
 end
 local function dressHot(btn, size)
@@ -1862,10 +1930,11 @@ local function watchHots(b, u, open)
     return
   end
   local size, n, filter, pos = hotLook(b)
+  local posK = (pos == "TOPLEFT") and (pos .. "+" .. RAID.roleSize(b)) or pos   -- moved over by a role icon
   local sig = b.haHotsSig
-  if b.haHotsFor ~= size + n * 100 or b.haHotsF ~= filter or b.haHotsP ~= pos or b.haHotsC ~= count then
-    sig = size .. "|" .. n .. "|" .. filter .. "|" .. pos .. "|" .. count
-    b.haHotsFor, b.haHotsF, b.haHotsP, b.haHotsC = size + n * 100, filter, pos, count
+  if b.haHotsFor ~= size + n * 100 or b.haHotsF ~= filter or b.haHotsP ~= posK or b.haHotsC ~= count then
+    sig = size .. "|" .. n .. "|" .. filter .. "|" .. posK .. "|" .. count
+    b.haHotsFor, b.haHotsF, b.haHotsP, b.haHotsC = size + n * 100, filter, posK, count
   end
   b.haHotsBy = b.haHotsBy or {}
   if b.haHotsSig ~= sig then
@@ -1991,6 +2060,7 @@ local function paint(b)
   local raidOn = RAID.frame(b)
   if raidOn then nm = RAID.name(nm) end
   if not pcall(b.name.SetText, b.name, nm or "") then b.name:SetText("") end
+  pcall(RAID.paintRole, b, RAID.role(u))
   local dead, ghost, off = bool(try(UnitIsDead, u)), bool(try(UnitIsGhost, u)), UnitIsConnected and not bool(try(UnitIsConnected, u))
   local st = off and "Offline" or ghost and "Ghost" or dead and "Dead" or nil
   b.status:SetText(st or "")
@@ -2188,6 +2258,7 @@ local function fakeData(i)
   end
   if i > #FAKE then name = name .. " " .. ceil(i / #FAKE) end
   d = { name = name, cls = cls, max = 4000 + ((i * 937) % 3000), tank = (i == 1) }
+  d.role = (i == 1 or i == 11 or i == 21) and "TANK" or (cls == "PRIEST" or cls == "DRUID" or cls == "PALADIN" or cls == "SHAMAN") and (i % 3 ~= 0) and "HEALER" or "DAMAGER"
   d.hp = d.max * (0.6 + ((i * 53) % 40) / 100)
   test.data[i] = d
   return d
@@ -2261,6 +2332,7 @@ local function paintTest(b, i)
   b.hp:SetStatusBarColor(r, g, bl)
   b.hp.bg:SetColorTexture(r * 0.18, g * 0.18, bl * 0.18, 0.95)
   b.name:SetText(RAID.on(test.size >= 10) and RAID.name(d.name) or d.name)
+  pcall(RAID.paintRole, b, d.role)
   b.status:SetText("")
   b.tgt:SetShown(i == 1)
   pcall(paintDispel, b, nil, d)
@@ -2656,7 +2728,11 @@ local function onHealth(_, u)
 end
 for _, ev in ipairs({ "UNIT_HEALTH", "UNIT_HEALTH_FREQUENT", "UNIT_MAXHEALTH", "UNIT_CONNECTION" }) do S:On(ev, onHealth) end
 S:On("UNIT_AURA", function(_, u) local b = u and byUnit[u]; if b then b.haDebDirty = true end end)
+for _, ev in ipairs({ "PLAYER_ROLES_ASSIGNED", "PARTY_LEADER_CHANGED", "PLAYER_ENTERING_WORLD" }) do
+  S:On(ev, function() RAID.roleReset() end)
+end
 S:On("GROUP_ROSTER_UPDATE", function()
+  RAID.roleReset()                                -- who is in which frame / which role may have changed
   if not header then return end
   RAID.check()                                    -- joined / left a raid: raid layout (after combat if needed)
   if not combat() then for _, b in ipairs(kids) do updateClicks(b) end end
@@ -3354,6 +3430,9 @@ local function buildLook(p)
   p.checks.selfTest = chk("Test frame for me (always shown, also in a group)", "selfTest",
     "An extra frame for yourself, left of the group, marked TEST - heal yourself to try your clicks and ranks. " .. CMD .. " test")
   p.checks.classColor = chk("Class colours", "classColor")
+  p.checks.roles = UI:Check(p, "Role icons (top left)", L().roles, function(v) L().roles = v; applyLayout(); refreshAll(); if test.on then placeTest() end end,
+    "Tank, healer or damage icon in the top-left corner of each frame (the group finder or raid role; in a raid without roles: main tank / main assist). Heal-over-time icons in that corner move over to make room.")
+  p.checks.roles:SetPoint("TOPLEFT", 300, y + 26)
   p.checks.marks = chk("Rank marks on the health bar", "marks", "A small tick on the top edge where each rank's step starts: once the bar ends left of a tick, that rank is earned.")
   p.checks.markNums = chk("Rank numbers under the marks", "markNums")
   p.checks.badge = chk("Rank badge (what a left click casts) out of combat", "badge")
