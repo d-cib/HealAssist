@@ -85,6 +85,7 @@ local function newFrame(kind, name, parent, template)
     end
     function f:AddAuraGroup(key, filter, opts)
       self.__groupKey, self.__gfilter, self.__gopts = key, filter, opts
+      self.__gmax = opts and opts.maxFrameCount
       local btn = newFrame("AuraButton")
       btn.__calls = {}
       for _, m in ipairs({ "SetIcon", "SetDurationCooldown", "SetApplicationCount", "SetDurationText" }) do
@@ -95,6 +96,8 @@ local function newFrame(kind, name, parent, template)
       return true
     end
     function f:GetChildren() return table.unpack(self.__kids2) end
+    function f:SetAuraGroupCandidateFilters(k, cf) self.__gcand = cf; self.__order = (self.__order or "") .. "C" end
+    function f:SetAuraGroupMaxFrameCount(k, n) self.__gmax = n; self.__order = (self.__order or "") .. "M" .. n end
     function f:SetUnit(u) self.__unit = u; self.__fullAfterUnit = false end
     function f:UpdateAllAuras() self.__full = (self.__full or 0) + 1; self.__fullAfterUnit = true end
     function f:SetFlowLayoutAnchorPoint(p) self.__anchorAt = p end
@@ -215,7 +218,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 36, "revision line registered")
+check(S.rev == 37, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -703,12 +706,21 @@ check(mineRow and mineRow:IsShown() and mineRow.__gfilter == "HELPFUL|PLAYER", "
 LK.hotWho = "all"; S.HealAssistAuraWatch(b)
 local hc = b.haHots
 check(hc and hc:IsShown() and hc.__groupKey == "hahots" and hc.__gfilter == "HELPFUL" and not mineRow:IsShown(), "Everyone's: a row with HELPFUL")
-local ids = hc and hc.__gopts.candidateFilters.includeSpellIDs or {}
+local ids = hc and hc.__gcand and hc.__gcand.includeSpellIDs or {}
+check(hc and hc.__gopts.maxFrameCount == 0 and hc.__gopts.candidateFilters == nil, "HoT row declared empty, spells set afterwards (as EllesmereUI does)")
 check(ids[139] and ids[25315] and ids[774] and ids[25299] and ids[8936] and not ids[331], "HoT row: Renew / Rejuvenation / Regrowth ranks (not Healing Wave)")
 check(ids[1239242] and ids[1239243] and ids[408521], "HoT row: Riptide (Forever + Season of Discovery IDs)")
 check(ids[1238214] and ids[1238215] and ids[408120], "HoT row: Wild Growth")
 check(ids[1240848] and ids[1240849] and ids[401877] and not ids[1240826], "HoT row: Prayer of Mending's buff (not the cast)")
-check(hc and hc.__gopts.maxFrameCount == 3 and hc.__gopts.layout.elementWidth == 14, "HoT row: 3 icons of 14 px")
+check(hc and hc.__gmax == 3 and hc.__gopts.layout.elementWidth == 14, "HoT row: 3 icons of 14 px")
+check(hc and hc.__gcand and hc.__gcand.includeSpellIDs and hc.__genabled == true, "HoT row: spell list set and group switched on after creation")
+check(hc and hc.__order and hc.__order:find("^CM3"), "HoT row: spells first, then the count (" .. tostring(hc and hc.__order) .. ")")
+do
+  local sw = S.HealAssistHotSwitchForTest
+  sw(hc, false); local offMax, offOn = hc.__gmax, hc.__genabled
+  sw(hc, true)
+  check(offMax == 0 and offOn == false and hc.__gmax == 3 and hc.__genabled == true, "HoT row: hidden = count 0, shown again = count 3")
+end
 check(hc and hc.__unit == "party1", "HoT row pointed at the unit")
 local gb = hc and hc.__gbtn
 check(gb and gb.__calls.SetIcon and gb.__calls.SetDurationCooldown and gb.__calls.SetDurationText, "HoT icon dressed: icon, swipe and seconds left drawn by the game")
@@ -718,7 +730,7 @@ check(big ~= hc and not hc:IsShown() and big:IsShown(), "new look: another row, 
 LK.hotSize = 14; S.HealAssistAuraWatch(b)
 check(b.haHots == hc and hc:IsShown() and not big:IsShown(), "back to the old look: the kept row comes back (no new container)")
 LK.hotMax = 6; LK.hotSize = 24; S.HealAssistAuraWatch(b)
-check(b.haHots.__gopts.maxFrameCount < 6, "icons capped to what fits on the frame: " .. tostring(b.haHots.__gopts.maxFrameCount))
+check(b.haHots.__gmax < 6, "icons capped to what fits on the frame: " .. tostring(b.haHots.__gmax))
 LK.hotMax = 3; LK.hotSize = 14; S.HealAssistAuraWatch(b)
 LK.hots = false; S.HealAssistAuraWatch(b)
 check(not b.haHots:IsShown(), "HoT timers off: row hidden")
@@ -915,7 +927,7 @@ do
   S.HealAssistAuraWatch(rk)
   check(rk.haHotsSig and rk.haHotsSig:find("TOPLEFT%+12"), "roles: HoT row in the top left sits after the icon: " .. tostring(rk.haHotsSig))
   LK.hotMax = 6; S.HealAssistAuraWatch(rk)
-  local nIc = rk.haHots.__gopts.maxFrameCount
+  local nIc = rk.haHots.__gmax
   check(2 + 12 + 2 + nIc * (LK.hotSize + 2) <= rk.hp.__w + 2, "roles: HoT icons after the role icon still fit the bar (" .. nIc .. ")")
   LK.hotMax = 3; S.HealAssistAuraWatch(rk)
   LK.roles = false; S.HealAssistTick(); S.HealAssistAuraWatch(rk)

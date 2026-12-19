@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 36
+local REV = 37
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -1936,18 +1936,31 @@ local function dressHot(btn, size)
   ct:SetFont(STANDARD_TEXT_FONT, max(6, floor(size * 0.5)), "OUTLINE"); ct:SetPoint("BOTTOMRIGHT", 2, -1)
   btn:SetIcon(icon)
   btn:SetDurationCooldown(cd)
-  if btn.SetApplicationCount then pcall(btn.SetApplicationCount, btn, ct) end
+  if btn.SetApplicationCount then
+    if not pcall(btn.SetApplicationCount, btn, ct, {}) then pcall(btn.SetApplicationCount, btn, ct) end
+  end
   -- seconds left written by the game (with a formatter); else the cooldown swipe's own numbers
   local f = durationFormatter()
   local ok = f and btn.SetDurationText and pcall(btn.SetDurationText, btn, tm, { textFormatter = f })
   if not ok then tm:Hide(); cd:SetHideCountdownNumbers(false) end
 end
+-- on: group, its count, container (EllesmereUI's order); off: count 0, group, container
 local function hotSwitch(c, on)
   if not c then return end
-  if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, "hahots", on) end
-  if c.SetEnabled then pcall(c.SetEnabled, c, on) end
+  local cap = c.SetAuraGroupMaxFrameCount and c.haHotN
+  if on then
+    if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, "hahots", true) end
+    if cap then pcall(c.SetAuraGroupMaxFrameCount, c, "hahots", c.haHotN) end
+    if c.SetEnabled then pcall(c.SetEnabled, c, true) end
+  else
+    if cap then pcall(c.SetAuraGroupMaxFrameCount, c, "hahots", 0) end
+    if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, "hahots", false) end
+    if c.SetEnabled then pcall(c.SetEnabled, c, false) end
+  end
   c:SetShown(on)
 end
+S.HealAssistHotSwitchForTest = function(c, on) return hotSwitch(c, on) end
+
 local function makeHots(b, size, n, filter, pos)
   local ids = hotIDs()
   if hotCache.n == 0 or engine.hotFail then return nil end
@@ -1971,19 +1984,27 @@ local function makeHots(b, size, n, filter, pos)
     pcall(setG, c, right and FD.Right or FD.Left, pos:find("BOTTOM") and FD.Up or FD.Down)
   end
   c:SetFrameLevel(b.hp:GetFrameLevel() + 5)
-  local sortM = AuraContainerSortMethod and (AuraContainerSortMethod.ExpirationOnly or AuraContainerSortMethod.Expiration)
-  local sortD = AuraContainerSortDirection and AuraContainerSortDirection.Normal
+  -- the order EllesmereUI's raid frames use on WoW Forever (its working HoT "chains"): declare the group
+  -- empty (count 0, default sort), then set its spell list, switch it on and give it its count
+  -- (a client without those setters gets the group the old way: count and spell list inline)
+  local sortM = AuraContainerSortMethod and AuraContainerSortMethod.Default
+  local late = c.SetAuraGroupCandidateFilters and c.SetAuraGroupMaxFrameCount and c.SetAuraGroupEnabled and true or false
   local ok, err = pcall(c.AddAuraGroup, c, "hahots", filter, {
-    maxFrameCount = n, sortMethod = sortM, sortDirection = sortD,
+    maxFrameCount = late and 0 or n, sortMethod = sortM,
+    candidateFilters = (not late) and { includeSpellIDs = ids } or nil,
     layout = { elementWidth = size, elementHeight = size, elementSpacing = 2, lineSpacing = 2 },
-    candidateFilters = { includeSpellIDs = ids },
     initializeFrame = function(btn) pcall(dressHot, btn, size) end,
   })
+  if ok and late then ok, err = pcall(c.SetAuraGroupCandidateFilters, c, "hahots", { includeSpellIDs = ids }) end
+  if ok and late then ok, err = pcall(c.SetAuraGroupEnabled, c, "hahots", true) end
+  if ok and late then ok, err = pcall(c.SetAuraGroupMaxFrameCount, c, "hahots", n) end
   if not ok then
     engine.hotFail, engine.hotWhy = true, tostring(err)   -- refused once = refused for good: no retry storm
     hotSwitch(c, false)
     return nil
   end
+  c.haHotN = n
+  if c.SetEnabled then pcall(c.SetEnabled, c, true) end
   return c
 end
 -- create / switch the heal-over-time row of a frame (out of combat)
@@ -2014,8 +2035,9 @@ local function watchHots(b, u, open)
     b.haHots, b.haHotsSig, b.haHotsUnit = c, sig, nil
   end
   local fresh = false
-  if not b.haHots:IsShown() then hotSwitch(b.haHots, true); fresh = true end
+  -- person first, then switch on / show (EllesmereUI shows last), then a full read
   if b.haHotsUnit ~= u then b.haHotsUnit = u; pcall(b.haHots.SetUnit, b.haHots, u); fresh = true end
+  if not b.haHots:IsShown() then hotSwitch(b.haHots, true); fresh = true end
   -- the engine only follows changes after a full read: ask for one whenever it gets a person or is shown
   if fresh and b.haHots.UpdateAllAuras then pcall(b.haHots.UpdateAllAuras, b.haHots) end
 end
