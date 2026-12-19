@@ -82,9 +82,22 @@ local function newFrame(kind, name, parent, template)
       table.insert(self.__kids2, btn)
       if opts and opts.initializeFrame then opts.initializeFrame(btn) end
     end
+    function f:AddAuraGroup(key, filter, opts)
+      self.__groupKey, self.__gfilter, self.__gopts = key, filter, opts
+      local btn = newFrame("AuraButton")
+      btn.__calls = {}
+      for _, m in ipairs({ "SetIcon", "SetDurationCooldown", "SetApplicationCount", "SetDurationText" }) do
+        btn[m] = function(self2, x) self2.__calls[m] = x end
+      end
+      self.__gbtn = btn
+      if opts and opts.initializeFrame then opts.initializeFrame(btn) end
+      return true
+    end
     function f:GetChildren() return table.unpack(self.__kids2) end
     function f:SetUnit(u) self.__unit = u end
     function f:SetAuraSlotEnabled() end
+    function f:SetAuraGroupEnabled(k, on) self.__genabled = on end
+    function f:SetEnabled(on) self.__enabled = on end
   end
   if template == "SecureHandlerBaseTemplate" then
     f.__refs = {}
@@ -198,7 +211,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 30, "revision line registered")
+check(S.rev == 31, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -452,6 +465,12 @@ local anyBadge = false
 for i = 1, 5 do if tf[i].badge.__text and tf[i].badge.__text:find("R%d") or (tf[i].badge.__text or ""):find("CH") then anyBadge = true end end
 check(anyBadge, "test frames show rank badges")
 check(tf[1].hpText.__text:find("%%") ~= nil, "test frame health text: " .. tostring(tf[1].hpText.__text))
+-- made-up heals over time with seconds left
+S.HealAssistFakeData(2).hotEnd = GetTime() + 9; S.HealAssistTestTick()
+check(not (tf[2].fakeHot and tf[2].fakeHot:IsShown()), "test mode: a Shaman on Mine sees no made-up heal over time (like the real frames)")
+S.db.global.healAssist.look.hotWho = "all"; S.HealAssistTestTick()
+check(tf[2].fakeHot and tf[2].fakeHot:IsShown() and tonumber(tf[2].fakeHot.text.__text) ~= nil, "test frames show a heal-over-time timer: " .. tostring(tf[2].fakeHot and tf[2].fakeHot.text.__text))
+S.db.global.healAssist.look.hotWho = "mine"
 -- right-click hits, left-click heals by the shown rank
 local before = tf[3].hp.__v
 tf[3].__scripts.OnClick(tf[3], "RightButton")
@@ -671,6 +690,49 @@ fire("PLAYER_REGEN_ENABLED")
 S.HealAssistAuraWatch(b2)
 check(b2.haWatch ~= nil and b2.haWatchBtn ~= nil, "built once auras are readable")
 C_Secrets = nil
+-- heal over time row
+local LK = S.db.global.healAssist.look
+AuraContainerInbound = { GetDefaultAuraDurationFormatter = function() return { fmt = true } end }
+check(LK.hots and LK.hotWho == "mine" and (b.haHots == nil or not b.haHots:IsShown()), "Shaman (no heals over time) + Mine: no row")
+LK.hotWho = "all"; S.HealAssistAuraWatch(b)
+local hc = b.haHots
+check(hc and hc:IsShown() and hc.__groupKey == "hahots" and hc.__gfilter == "HELPFUL", "Everyone's: a row with HELPFUL")
+local ids = hc and hc.__gopts.candidateFilters.includeSpellIDs or {}
+check(ids[139] and ids[25315] and ids[774] and ids[25299] and ids[8936] and not ids[331], "HoT row: only Renew / Rejuvenation / Regrowth ranks (not Healing Wave)")
+check(hc and hc.__gopts.maxFrameCount == 3 and hc.__gopts.layout.elementWidth == 14, "HoT row: 3 icons of 14 px")
+check(hc and hc.__unit == "party1", "HoT row pointed at the unit")
+local gb = hc and hc.__gbtn
+check(gb and gb.__calls.SetIcon and gb.__calls.SetDurationCooldown and gb.__calls.SetDurationText, "HoT icon dressed: icon, swipe and seconds left drawn by the game")
+LK.hotSize = 20; S.HealAssistAuraWatch(b)
+local big = b.haHots
+check(big ~= hc and not hc:IsShown() and big:IsShown(), "new look: another row, the old one switched off")
+LK.hotSize = 14; S.HealAssistAuraWatch(b)
+check(b.haHots == hc and hc:IsShown() and not big:IsShown(), "back to the old look: the kept row comes back (no new container)")
+LK.hotMax = 6; LK.hotSize = 24; S.HealAssistAuraWatch(b)
+check(b.haHots.__gopts.maxFrameCount < 6, "icons capped to what fits on the frame: " .. tostring(b.haHots.__gopts.maxFrameCount))
+LK.hotMax = 3; LK.hotSize = 14; S.HealAssistAuraWatch(b)
+LK.hots = false; S.HealAssistAuraWatch(b)
+check(not b.haHots:IsShown(), "HoT timers off: row hidden")
+LK.hots = true; S.HealAssistAuraWatch(b)
+-- auras secret: waits (and retries) instead of failing
+C_Secrets = { ShouldAurasBeSecret = function() return true end }
+local b3 = header.__kids[4]
+b3.haHots, b3.haHotsSig, b3.haHotsBy = nil, nil, nil
+S.HealAssistEngine.waiting[b3] = nil
+S.HealAssistAuraWatch(b3)
+check(b3.haHots == nil and S.HealAssistEngine.waiting[b3], "auras secret: the HoT row waits")
+C_Secrets = nil
+-- a client that refuses the group: one try, then no retry storm
+local made = 0
+local realCF = CreateFrame
+CreateFrame = function(kind, ...) local f = realCF(kind, ...); if kind == "AuraContainer" then made = made + 1; f.AddAuraGroup = function() error("no groups") end end return f end
+local b4 = header.__kids[5]
+b4.haHots, b4.haHotsSig, b4.haHotsBy = nil, nil, nil
+for _ = 1, 5 do S.HealAssistAuraWatch(b4) end
+check(S.HealAssistEngine.hotFail and made <= 1, "refused group: tried once (" .. made .. " container), then stops")
+CreateFrame = realCF
+S.HealAssistEngine.hotFail, S.HealAssistEngine.hotWhy = nil, nil
+LK.hotWho = "mine"
 fire("PLAYER_REGEN_ENABLED")
 check(header.__attr.columnSpacing == 4 + 19, "columns spaced for the outside buttons: " .. tostring(header.__attr.columnSpacing))
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))

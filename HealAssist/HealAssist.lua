@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 30
+local REV = 31
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -54,11 +54,11 @@ local SPELLS = {
   HEAL  = { class = "PRIEST",  name = "Heal",                ids = { 2054, 2055, 6063, 6064 } },
   GH    = { class = "PRIEST",  name = "Greater Heal",        ids = { 2060, 10963, 10964, 10965, 25314 } },
   FH    = { class = "PRIEST",  name = "Flash Heal",          ids = { 2061, 9472, 9473, 9474, 10915, 10916, 10917 } },
-  RENEW = { class = "PRIEST",  name = "Renew",               ids = { 139, 6074, 6075, 6076, 6077, 6078, 10927, 10928, 10929, 25315 } },
+  RENEW = { class = "PRIEST",  name = "Renew",               hot = true, ids = { 139, 6074, 6075, 6076, 6077, 6078, 10927, 10928, 10929, 25315 } },
   POH   = { class = "PRIEST",  name = "Prayer of Healing",   ids = { 596, 996, 10960, 10961, 25316 }, group = "party", jumps = 5 },
   HT    = { class = "DRUID",   name = "Healing Touch",       ids = { 5185, 5186, 5187, 5188, 5189, 6778, 8903, 9758, 9888, 9889, 25297 } },
-  RG    = { class = "DRUID",   name = "Regrowth",            ids = { 8936, 8938, 8939, 8940, 8941, 9750, 9856, 9857, 9858 } },
-  REJ   = { class = "DRUID",   name = "Rejuvenation",        ids = { 774, 1058, 1430, 2090, 2091, 3627, 8910, 9839, 9840, 9841, 25299 } },
+  RG    = { class = "DRUID",   name = "Regrowth",            hot = true, ids = { 8936, 8938, 8939, 8940, 8941, 9750, 9856, 9857, 9858 } },
+  REJ   = { class = "DRUID",   name = "Rejuvenation",        hot = true, ids = { 774, 1058, 1430, 2090, 2091, 3627, 8910, 9839, 9840, 9841, 25299 } },
   HL    = { class = "PALADIN", name = "Holy Light",          ids = { 635, 639, 647, 1026, 1042, 3472, 10328, 10329, 25292 } },
   FOL   = { class = "PALADIN", name = "Flash of Light",      ids = { 19750, 19939, 19940, 19941, 19942, 19943 } },
 }
@@ -151,6 +151,7 @@ end
 local rankCache
 local function buildRanks()
   rankCache = {}
+  S.HealAssistHotDirty = true            -- the heal-over-time spell list follows the ranks
   local book = scanBook()
   for _, key in ipairs(classKeys()) do
     local sp = SPELLS[key]
@@ -194,7 +195,7 @@ local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
   locked = true, marks = true, markNums = false, badge = true, combatBadge = true,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
-  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50,
+  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT",
 }
 
 local function defaultBinds(cls)
@@ -1484,11 +1485,154 @@ local function waitFor(b)
   end
 end
 engine.waiting = waiting
+
+-- Heal over time: a row of the game's own aura buttons (icon, swipe, seconds left, stacks) for
+-- the heal-over-time spells only (candidateFilters.includeSpellIDs: Renew, Regrowth, Rejuvenation,
+-- every rank, + every rank of your own added spells). Mine only ("HELPFUL|PLAYER") or everyone's
+-- ("HELPFUL"). Same rules as the debuff wash: set up only while auras are readable, then live in
+-- combat. One row per look (size, count, whose, corner, spell list) is kept and switched, never rebuilt.
+local hotCache = { set = nil, n = 0, mine = false, ver = 0 }
+local function hotIDs()
+  if S.HealAssistHotDirty or not hotCache.set then
+    local myKeys = classKeys()               -- first: it may rebuild SPELLS' custom entries (not mid-loop)
+    for _, key in ipairs(myKeys) do ranks(key) end
+    S.HealAssistHotDirty = nil
+    local set, n = {}, 0
+    local function add(id) if id and not set[id] then set[id] = true; n = n + 1 end end
+    for key, sp in pairs(SPELLS) do
+      if sp.hot or sp.custom then
+        for _, id in ipairs(sp.ids or EMPTY_W) do add(id) end
+        add(sp.baseID)
+        if sp.custom then local R = ranks(key); if R and R.byRank then for _, id in pairs(R.byRank) do add(id) end end end
+      end
+    end
+    local mine = false                       -- does my class have a heal over time (or a spell of my own)?
+    for _, key in ipairs(myKeys) do if SPELLS[key] and (SPELLS[key].hot or SPELLS[key].custom) then mine = true end end
+    hotCache.set, hotCache.n, hotCache.mine, hotCache.ver = set, n, mine, hotCache.ver + 1
+  end
+  return hotCache.set, hotCache.ver, hotCache.mine
+end
+S.HealAssistHotsMine = function() local _, _, mine = hotIDs(); return mine end
+-- seconds-left text: the engine needs a formatter (as KstyleUI passes); nil = use the swipe's numbers
+local hotFormatter                         -- only a found formatter is kept (the engine may load later)
+local function durationFormatter()
+  if not hotFormatter then
+    local ok, f
+    if AuraContainerInbound and AuraContainerInbound.GetDefaultAuraDurationFormatter then
+      ok, f = pcall(AuraContainerInbound.GetDefaultAuraDurationFormatter)
+      if ok and f then hotFormatter = f end
+    end
+    if not hotFormatter and C_StringUtil and C_StringUtil.CreateSecondsFormatter then
+      ok, f = pcall(C_StringUtil.CreateSecondsFormatter)
+      if ok and f then hotFormatter = f end
+    end
+  end
+  return hotFormatter
+end
+local function hotLook(b)
+  local l = L()
+  local size = max(8, min(l.hotSize or 14, floor((b:GetHeight() or 36) - 6)))
+  local room = max(1, floor(((b.hp and b.hp:GetWidth() or b:GetWidth() or 90) - 4) / (size + 2)))
+  return size, max(1, min(6, l.hotMax or 3, room)), (l.hotWho == "all") and "HELPFUL" or "HELPFUL|PLAYER", l.hotPos == "TOPRIGHT" and "TOPRIGHT" or "TOPLEFT"
+end
+local function dressHot(btn, size)
+  pcall(btn.EnableMouse, btn, false)
+  if btn.SetMouseClickEnabled then pcall(btn.SetMouseClickEnabled, btn, false) end
+  if btn.SetMouseMotionEnabled then pcall(btn.SetMouseMotionEnabled, btn, false) end
+  local edge = btn:CreateTexture(nil, "BACKGROUND")
+  edge:SetPoint("TOPLEFT", -1, 1); edge:SetPoint("BOTTOMRIGHT", 1, -1); edge:SetColorTexture(0, 0, 0, 0.9)
+  local icon = btn:CreateTexture(nil, "ARTWORK")
+  icon:SetAllPoints(btn); icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+  local cd = CreateFrame("Cooldown", nil, btn, "CooldownFrameTemplate")
+  cd:SetAllPoints(icon); cd:SetReverse(true); cd:SetDrawEdge(false); cd:SetHideCountdownNumbers(true)
+  local over = CreateFrame("Frame", nil, btn)
+  over:SetAllPoints(btn); over:SetFrameLevel(cd:GetFrameLevel() + 1)
+  local tm = over:CreateFontString(nil, "OVERLAY")
+  tm:SetFont(STANDARD_TEXT_FONT, max(7, floor(size * 0.62)), "OUTLINE"); tm:SetPoint("CENTER", 0, 0)
+  local ct = over:CreateFontString(nil, "OVERLAY")
+  ct:SetFont(STANDARD_TEXT_FONT, max(6, floor(size * 0.5)), "OUTLINE"); ct:SetPoint("BOTTOMRIGHT", 2, -1)
+  btn:SetIcon(icon)
+  btn:SetDurationCooldown(cd)
+  if btn.SetApplicationCount then pcall(btn.SetApplicationCount, btn, ct) end
+  -- seconds left written by the game (with a formatter); else the cooldown swipe's own numbers
+  local f = durationFormatter()
+  local ok = f and btn.SetDurationText and pcall(btn.SetDurationText, btn, tm, { textFormatter = f })
+  if not ok then tm:Hide(); cd:SetHideCountdownNumbers(false) end
+end
+local function hotSwitch(c, on)
+  if not c then return end
+  if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, "hahots", on) end
+  if c.SetEnabled then pcall(c.SetEnabled, c, on) end
+  c:SetShown(on)
+end
+local function makeHots(b, size, n, filter, pos)
+  local ids = hotIDs()
+  if hotCache.n == 0 or engine.hotFail then return nil end
+  local c = newContainer(b)
+  if not c then return nil end
+  if type(c.AddAuraGroup) ~= "function" then
+    engine.hotFail, engine.hotWhy = true, "this client's aura containers have no groups"
+    hotSwitch(c, false); return nil
+  end
+  c:SetSize(n * (size + 2), size)
+  c:ClearAllPoints()
+  if pos == "TOPRIGHT" then c:SetPoint("TOPRIGHT", b.hp, "TOPRIGHT", -2, -2) else c:SetPoint("TOPLEFT", b.hp, "TOPLEFT", 2, -2) end
+  c:SetFrameLevel(b.hp:GetFrameLevel() + 5)
+  local sortM = AuraContainerSortMethod and (AuraContainerSortMethod.ExpirationOnly or AuraContainerSortMethod.Expiration)
+  local sortD = AuraContainerSortDirection and AuraContainerSortDirection.Normal
+  local ok, err = pcall(c.AddAuraGroup, c, "hahots", filter, {
+    maxFrameCount = n, sortMethod = sortM, sortDirection = sortD,
+    layout = { elementWidth = size, elementHeight = size, elementSpacing = 2, lineSpacing = 2 },
+    candidateFilters = { includeSpellIDs = ids },
+    initializeFrame = function(btn) pcall(dressHot, btn, size) end,
+  })
+  if not ok then
+    engine.hotFail, engine.hotWhy = true, tostring(err)   -- refused once = refused for good: no retry storm
+    hotSwitch(c, false)
+    return nil
+  end
+  return c
+end
+-- create / switch the heal-over-time row of a frame (out of combat)
+local function watchHots(b, u, open)
+  local l = L()
+  local _, count, mine = hotIDs()             -- count = the spell list's version (changes on any edit)
+  if not l.hots or engine.ok == false or engine.hotFail or hotCache.n == 0 or (l.hotWho ~= "all" and not mine) then
+    if b.haHots and b.haHots:IsShown() then hotSwitch(b.haHots, false) end
+    return
+  end
+  local size, n, filter, pos = hotLook(b)
+  local sig = b.haHotsSig
+  if b.haHotsFor ~= size + n * 100 or b.haHotsF ~= filter or b.haHotsP ~= pos or b.haHotsC ~= count then
+    sig = size .. "|" .. n .. "|" .. filter .. "|" .. pos .. "|" .. count
+    b.haHotsFor, b.haHotsF, b.haHotsP, b.haHotsC = size + n * 100, filter, pos, count
+  end
+  b.haHotsBy = b.haHotsBy or {}
+  if b.haHotsSig ~= sig then
+    local c = b.haHotsBy[sig]
+    if not c then
+      if not open then waitFor(b) return end
+      c = makeHots(b, size, n, filter, pos)
+      if not c then return end
+      b.haHotsBy[sig] = c
+    end
+    if b.haHots and b.haHots ~= c then hotSwitch(b.haHots, false) end
+    b.haHots, b.haHotsSig, b.haHotsUnit = c, sig, nil
+  end
+  if not b.haHots:IsShown() then hotSwitch(b.haHots, true) end
+  if b.haHotsUnit ~= u then b.haHotsUnit = u; pcall(b.haHots.SetUnit, b.haHots, u) end
+end
+engine.hotFrames = function()
+  local n = 0
+  for _, b in ipairs(kids or EMPTY_W) do if b.haHots and b.haHots:IsShown() then n = n + 1 end end
+  return n
+end
 -- create / point the watchers of a frame (out of combat)
 function S.HealAssistAuraWatch(b)
   if not b or b.fakeIndex or combat() then return end
   local l = L()
   local u = b:GetAttribute("unit")
+  pcall(watchHots, b, u, auraOpen())
   local want = l.dispelEngine and (l.dispelColor or l.dispel ~= "off")
   if not want or engine.ok == false then
     if b.haWatch then b.haWatch:Hide() end
@@ -1843,6 +1987,28 @@ local function paintTest(b, i)
   if t then b.badge:SetText((t:sub(1, 1) == "R" and "|cffffd100" or "|cff66ddff") .. t .. "|r") end
   b.fakeKey, b.fakeRank = key, rk
   for _, fs in ipairs(b.cbadges) do fs:Hide() end
+  -- made-up heal over time: icon + seconds left, like the game's row on the real frames
+  local fh = b.fakeHot
+  if l.hots and d.hotEnd and (l.hotWho == "all" or (S.HealAssistHotsMine and S.HealAssistHotsMine())) then
+    if not fh then
+      fh = CreateFrame("Frame", nil, b); fh:SetFrameLevel(b.hp:GetFrameLevel() + 5)
+      fh.edge = fh:CreateTexture(nil, "BACKGROUND"); fh.edge:SetPoint("TOPLEFT", -1, 1); fh.edge:SetPoint("BOTTOMRIGHT", 1, -1); fh.edge:SetColorTexture(0, 0, 0, 0.9)
+      fh.icon = fh:CreateTexture(nil, "ARTWORK"); fh.icon:SetAllPoints(); fh.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      fh.text = fh:CreateFontString(nil, "OVERLAY")
+      b.fakeHot = fh
+    end
+    local size = max(8, min(l.hotSize or 14, floor((b:GetHeight() or 36) - 6)))
+    fh:SetSize(size, size); fh:ClearAllPoints()
+    if l.hotPos == "TOPRIGHT" then fh:SetPoint("TOPRIGHT", b.hp, "TOPRIGHT", -2, -2) else fh:SetPoint("TOPLEFT", b.hp, "TOPLEFT", 2, -2) end
+    if not fh.hk then
+      for _, k in ipairs(classKeys()) do if SPELLS[k] and SPELLS[k].hot then fh.hk = k; break end end
+      fh.hk = fh.hk or "RENEW"
+    end
+    fh.icon:SetTexture(spellIcon(SPELLS[fh.hk].ids[1]))
+    fh.text:SetFont(STANDARD_TEXT_FONT, max(7, floor(size * 0.62)), "OUTLINE"); fh.text:SetPoint("CENTER", 0, 0)
+    fh.text:SetText(tostring(max(0, ceil(d.hotEnd - GetTime()))))
+    fh:Show()
+  elseif fh then fh:Hide() end
 end
 -- health drifts: hits on the tank, random hits, now and then a hit on everyone
 local function driftTest()
@@ -1860,6 +2026,10 @@ local function driftTest()
     local d = fakeData(i)
     if not d.debuff and math.random() < 0.006 then d.debuff = ({ "Magic", "Curse", "Poison", "Disease" })[math.random(1, 4)]; d.debuffT = 0 end
     if d.debuff then d.debuffT = (d.debuffT or 0) + 1; if d.debuffT > 140 then d.debuff = nil end end
+    -- now and then a heal over time (shows the timer icons)
+    local now = GetTime()
+    if d.hotEnd and d.hotEnd <= now then d.hotEnd = nil end
+    if not d.hotEnd and math.random() < 0.01 then d.hotEnd = now + 12 + math.random(0, 9) end
   end
   for i = 1, test.size do local d = fakeData(i); d.hp = max(d.max * 0.05, min(d.max, d.hp)) end
 end
@@ -2257,6 +2427,7 @@ local function findSpell(text)
   if GetSpellInfo then local _, _, _, _, _, _, id = try(GetSpellInfo, text); if id then return id end end
 end
 local function customChanged()
+  S.HealAssistHotDirty = true
   customSynced = false
   rankCache = nil
   curveState.sig = nil
@@ -2918,6 +3089,24 @@ local function buildDispels(p)
     "Uses Blizzard's aura containers: the game itself tints the bar, writes the type and lights the right cure button, also in combat. Off: HealAssist reads debuffs itself (out of combat only).")
   p.wash = UI:Slider(p, W - 40, "Bar tint strength", 0.2, 1, 0.05, L().dispelWash, function(v) L().dispelWash = v; refreshAll() end, function(v) return floor(v * 100 + 0.5) .. "%" end)
   p.wash:SetPoint("TOPLEFT", 16, y); y = y - 30
+  -- heal over time
+  local hh = UI:Text(p, "|cffffd100Heal over time|r", "normal"); hh:SetPoint("TOPLEFT", 16, y - 4); y = y - 24
+  local function hotChanged() if test.on then placeTest() end; refreshAll() end
+  p.h1 = UI:Check(p, "Show heal-over-time timers on the frames", L().hots, function(v) L().hots = v; hotChanged() end,
+    "Renew, Rejuvenation, Regrowth (every rank) and your own added spells: an icon with the time left, drawn by the game - also in combat.")
+  p.h1:SetPoint("TOPLEFT", 16, y); y = y - 28
+  local wl = UI:Text(p, "Whose:", "small"); wl:SetPoint("TOPLEFT", 16, y - 5)
+  p.hwho = UI:Dropdown(p, 150, { { value = "mine", text = "Mine" }, { value = "all", text = "Everyone's" } }, L().hotWho,
+    function(v) L().hotWho = v; hotChanged() end)
+  p.hwho:SetPoint("TOPLEFT", 70, y)
+  local ql = UI:Text(p, "Corner:", "small"); ql:SetPoint("TOPLEFT", 240, y - 5)
+  p.hpos = UI:Dropdown(p, 130, { { value = "TOPLEFT", text = "Top left" }, { value = "TOPRIGHT", text = "Top right" } }, L().hotPos,
+    function(v) L().hotPos = v; hotChanged() end)
+  p.hpos:SetPoint("TOPLEFT", 296, y); y = y - 32
+  p.hsize = UI:Slider(p, W - 40, "Timer icon size", 8, 24, 1, L().hotSize, function(v) L().hotSize = v; hotChanged() end)
+  p.hsize:SetPoint("TOPLEFT", 16, y); y = y - 28
+  p.hmax = UI:Slider(p, W - 40, "Most icons per frame", 1, 6, 1, L().hotMax, function(v) L().hotMax = v; hotChanged() end)
+  p.hmax:SetPoint("TOPLEFT", 16, y); y = y - 30
   y = y - 8
   p.list = UI:Text(p, "", "normal"); p.list:SetPoint("TOPLEFT", 16, y); p.list:SetWidth(W - 32); p.list:SetJustifyH("LEFT")
   function p:Refresh()
@@ -2925,6 +3114,8 @@ local function buildDispels(p)
     self.pos:SetValue(L().dispel); self.size:SetValue(L().dispelSize); self.idle:SetValue(L().dispelIdle)
     self.c1:SetChecked(L().dispelColor and true or false); self.c2:SetChecked(L().dispelText and true or false); self.c3:SetChecked(L().dispelMine and true or false)
     self.c4:SetChecked(L().dispelEngine and true or false); self.wash:SetValue(L().dispelWash or 0.6)
+    self.h1:SetChecked(L().hots and true or false); self.hwho:SetValue(L().hotWho or "mine"); self.hpos:SetValue(L().hotPos or "TOPLEFT")
+    self.hsize:SetValue(L().hotSize or 14); self.hmax:SetValue(L().hotMax or 3)
     local lines = { "|cffffd100Your cures:|r" }
     local have = dispelButtons()
     for _, info in ipairs(have) do lines[#lines + 1] = "|T" .. tostring(info.icon) .. ":16:16:0:0:64:64:5:59:5:59|t  " .. info.name .. "  |cffaaaaaa" .. info.typeList .. "|r" end
@@ -2946,6 +3137,14 @@ local function buildDispels(p)
     elseif eng.why then st = "|cffff7777refused|r - " .. tostring(eng.why)
     else st = "|cffffd100starting...|r" end
     lines[#lines + 1] = "\n|cffaaaaaaGame-drawn debuffs: " .. st .. "|r"
+    local hs
+    if not L().hots then hs = "off"
+    elseif eng.ok == false then hs = "|cffff7777not available on this client|r"
+    elseif eng.hotFrames() > 0 then hs = "|cff55ff55working on " .. eng.hotFrames() .. " frame(s), also in combat|r"
+    elseif eng.hotWhy then hs = "|cffff7777refused|r - " .. tostring(eng.hotWhy)
+    elseif nWait > 0 then hs = "|cffffd100waiting until auras are readable|r"
+    else hs = "|cffffd100starting...|r" end
+    lines[#lines + 1] = "|cffaaaaaaHeal-over-time timers: " .. hs .. "|r"
     self.list:SetText(table.concat(lines, "\n"))
   end
 end
@@ -2957,7 +3156,7 @@ end
 
 local function build()
   win = UI:Window("CC_HealAssist", "HealAssist", W, H)
-  local names = { "Clicks", "Ranks", "Group heal", "Frames", "Dispels" }
+  local names = { "Clicks", "Ranks", "Group heal", "Frames", "Auras" }
   local builders = { buildClicks, buildRanks, buildGroup, buildLook, buildDispels }
   for i = 1, #names do
     local p = CreateFrame("Frame", nil, win)
