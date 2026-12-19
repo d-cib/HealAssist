@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 34
+local REV = 35
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -67,7 +67,14 @@ local SPELLS = {
 local ORDER = { "HW", "LHW", "CH", "RT", "GH", "HEAL", "LH", "FH", "RENEW", "POH", "HT", "RG", "REJ", "WG", "HL", "FOL" }
 -- auras that heal over time but aren't a spell above (other spell IDs of the same effect):
 -- Riptide / Wild Growth's Season of Discovery IDs, Prayer of Mending's buff on its target (Forever + SoD)
-local HOT_AURAS = { 408521, 408120, 1240848, 1240849, 401877 }
+local HOT_AURAS = { 408521, 408120, 1240848, 1240849, 401877,
+  -- every rank of the others' heals over time (another healer's show with "everyone's"); lists as in EllesmereUI's presets
+  139, 6074, 6075, 6076, 6077, 6078, 10927, 10928, 10929, 25315,                   -- Renew
+  425268, 425269, 425270, 425271, 425272, 425273, 425274, 425275, 425276, 425277,   -- Renew (WoW Forever's second ranks)
+  774, 1058, 1430, 2090, 2091, 3627, 8910, 9839, 9840, 9841, 25299,                -- Rejuvenation
+  8936, 8938, 8939, 8940, 8941, 9750, 9856, 9857, 9858,                            -- Regrowth
+  1239242, 1239243, 1238214, 1238215,                                              -- Riptide / Wild Growth ranks
+  1310909, 1311593, 1311597 }                                                      -- Light's Vigil (Paladin)
 S.HEALASSIST_SPELLS = SPELLS
 
 -- custom spells (any class) live in SPELLS too, keyed "X<spellID>", custom = true
@@ -976,21 +983,30 @@ local ROLES = {
   MAINASSIST = { "Interface\\GroupFrame\\UI-Group-MainAssistIcon", 0, 1, 0, 1 },
 }
 RAID.ROLES = ROLES
-local roleCache = {}            -- unit -> role or false; cleared when the group or its roles change
+local roleCache, roleAt = {}, {}  -- unit -> role or false; cleared when the group changes, re-read every 2 s
 function RAID.roleReset() wipe(roleCache) end
 function RAID.role(u)
   if not u then return nil end
-  local c = roleCache[u]
-  if c ~= nil then return c or nil end
+  local c, now = roleCache[u], GetTime()
+  if c ~= nil and (roleAt[u] or 0) > now then return c or nil end
   c = RAID.roleRead(u)
-  roleCache[u] = c or false
-  return c
+  roleCache[u], roleAt[u] = c or false, now + 2       -- roleAt doubles as the read's stamp (a hidden role
+  return c                                               -- is repainted only after a new read of that unit)
+end
+function RAID.roleStamp(u) return roleAt[u] or 0
 end
 function RAID.roleRead(u)
   if UnitGroupRolesAssigned then
     local ok, r = pcall(UnitGroupRolesAssigned, u)
-    if ok and type(r) == "string" and not isSecret(r) and ROLES[r] then return r end
+    if ok and isSecret(r) then                            -- the game hides it from addons here (it can still draw it)
+      local mt = RAID.assignment(u)
+      return mt or "SECRET"
+    end
+    if ok and type(r) == "string" and ROLES[r] then return r end
   end
+  return RAID.assignment(u)
+end
+function RAID.assignment(u)
   if GetPartyAssignment then
     local ok, t = pcall(GetPartyAssignment, "MAINTANK", u)
     if ok and not isSecret(t) and t == true then return "MAINTANK" end
@@ -1005,16 +1021,46 @@ function RAID.roleSize(b)
   if not l.roles then return 0 end
   return max(8, min(tonumber(l.roleSize) or 12, floor((b:GetHeight() or 36) - 6)))
 end
--- show / hide the icon and keep the name clear of it
-function RAID.paintRole(b, role)
-  local size = RAID.roleSize(b)
-  local t = (size > 0) and role and ROLES[role] or nil
-  if not b.roleIcon then
-    if not t then return end
-    b.roleIcon = b.over:CreateTexture(nil, "OVERLAY")
+-- a hidden role: Blizzard's own unit-frame code paints it (as EllesmereUI does on Forever)
+local SECRET_MAP = { TANK = "UI-LFG-RoleIcon-Tank", HEALER = "UI-LFG-RoleIcon-Healer", DAMAGER = "UI-LFG-RoleIcon-DPS", VEHICLE = "" }
+local function paintSecretRole(b, size, u)
+  local paint = UnitFrameUtil and UnitFrameUtil.UpdateUnitFrameRoleIcon
+  if not paint or not u then return false end
+  local tex = b.roleSecret
+  if not tex then
+    tex = b.over:CreateTexture(nil, "OVERLAY")
+    b.roleSecret = tex
+    b.roleProxy = { roleIcon = tex, optionTable = { displayRoleIcon = true, displayRaidRoleIcon = false, textureMap = SECRET_MAP } }
   end
+  if b.haSecretS ~= size then
+    b.haSecretS = size
+    tex:SetSize(size, size); tex:ClearAllPoints(); tex:SetPoint("TOPLEFT", b, "TOPLEFT", 2, -2)
+  end
+  b.roleProxy.unit = u
+  return pcall(paint, b.roleProxy)
+end
+RAID.paintSecretRole = paintSecretRole
+-- show / hide the icon and keep the name clear of it
+function RAID.paintRole(b, role, u)
+  local size = RAID.roleSize(b)
+  if role == "SECRET" then
+    if b.roleIcon then b.roleIcon:Hide() end
+    local stamp = tostring(u) .. "|" .. RAID.roleStamp(u) .. "|" .. size
+    if size <= 0 then role = nil; if b.roleSecret then b.roleSecret:Hide() end
+    elseif b.haSecretStamp ~= stamp then               -- Blizzard's painter: once per new read, not every tick
+      b.haSecretStamp = stamp
+      if not paintSecretRole(b, size, u) then b.haSecretFail = true; if b.roleSecret then b.roleSecret:Hide() end else b.haSecretFail = nil end
+    end
+    if b.haSecretFail then role = nil end
+  else
+    b.haSecretStamp = nil
+    if b.roleSecret then b.roleSecret:Hide() end
+  end
+  local t = (size > 0) and role ~= "SECRET" and role and ROLES[role] or nil
+  if t and not b.roleIcon then b.roleIcon = b.over:CreateTexture(nil, "OVERLAY") end
   local ic = b.roleIcon
-  if not t then ic:Hide()
+  if not ic then
+  elseif not t then ic:Hide()
   else
     if b.haRoleK ~= role or b.haRoleS ~= size then
       b.haRoleK, b.haRoleS = role, size
@@ -1714,6 +1760,12 @@ end
 engine.open = auraOpen
 local function newContainer(parent)
   if engine.ok == false then return nil end
+  -- the containers' template lives in a load-on-demand Blizzard addon (EllesmereUI / KstyleUI load it too)
+  local A = C_AddOns
+  if not engine.loaded and A and A.IsAddOnLoaded and A.LoadAddOn then
+    engine.loaded = true
+    if not A.IsAddOnLoaded("Blizzard_AuraContainer") then pcall(A.LoadAddOn, "Blizzard_AuraContainer") end
+  end
   local ok, c = pcall(CreateFrame, "AuraContainer", nil, parent, "CustomAuraContainerTemplate")
   if not ok or type(c) ~= "table" or type(c.AddAuraSlot) ~= "function" or type(c.SetUnit) ~= "function" then
     engine.ok = false; engine.why = ok and "the aura container has no slots on this client" or tostring(c); return nil
@@ -1828,7 +1880,8 @@ local function hotIDs()
       if sp.hot or sp.custom then
         for _, id in ipairs(sp.ids or EMPTY_W) do add(id) end
         add(sp.baseID)
-        if sp.custom then local R = ranks(key); if R and R.byRank then for _, id in pairs(R.byRank) do add(id) end end end
+        -- the ids the spellbook really has (WoW Forever has second sets of ranks, e.g. Renew 425268-425277)
+        local R = ranks(key); if R and R.byRank then for _, id in pairs(R.byRank) do add(id) end end
       end
     end
     local mine = false                       -- does my class have a heal over time (or a spell of my own)?
@@ -1838,6 +1891,7 @@ local function hotIDs()
   return hotCache.set, hotCache.ver, hotCache.mine
 end
 S.HealAssistHotsMine = function() local _, _, mine = hotIDs(); return mine end
+S.HealAssistHotIDs = function() local set = hotIDs(); return set, hotCache.n end
 -- seconds-left text: the engine needs a formatter (as KstyleUI passes); nil = use the swipe's numbers
 local hotFormatter                         -- only a found formatter is kept (the engine may load later)
 local function durationFormatter()
@@ -1905,6 +1959,16 @@ local function makeHots(b, size, n, filter, pos)
   c:SetSize(n * (size + 2), size)
   c:ClearAllPoints()
   RAID.placeCorner(c, b, pos)
+  -- lay the icons out from that corner (left corners grow right, right corners grow left)
+  local setA = c.SetFlowLayoutAnchorPoint or c.SetAuraLayoutAnchorPoint
+  local setG = c.SetFlowLayoutGrowthDirection or c.SetAuraLayoutGrowthDirection
+  local FD = AnchorUtil and AnchorUtil.FlowDirection or { Left = -1, Right = 1, Up = 1, Down = -1 }
+  local anchorAt = (pos == "CENTER") and "LEFT" or pos
+  if setA then pcall(setA, c, anchorAt) end
+  if setG and FD then
+    local right = not pos:find("RIGHT")
+    pcall(setG, c, right and FD.Right or FD.Left, pos:find("BOTTOM") and FD.Up or FD.Down)
+  end
   c:SetFrameLevel(b.hp:GetFrameLevel() + 5)
   local sortM = AuraContainerSortMethod and (AuraContainerSortMethod.ExpirationOnly or AuraContainerSortMethod.Expiration)
   local sortD = AuraContainerSortDirection and AuraContainerSortDirection.Normal
@@ -1948,8 +2012,11 @@ local function watchHots(b, u, open)
     if b.haHots and b.haHots ~= c then hotSwitch(b.haHots, false) end
     b.haHots, b.haHotsSig, b.haHotsUnit = c, sig, nil
   end
-  if not b.haHots:IsShown() then hotSwitch(b.haHots, true) end
-  if b.haHotsUnit ~= u then b.haHotsUnit = u; pcall(b.haHots.SetUnit, b.haHots, u) end
+  local fresh = false
+  if not b.haHots:IsShown() then hotSwitch(b.haHots, true); fresh = true end
+  if b.haHotsUnit ~= u then b.haHotsUnit = u; pcall(b.haHots.SetUnit, b.haHots, u); fresh = true end
+  -- the engine only follows changes after a full read: ask for one whenever it gets a person or is shown
+  if fresh and b.haHots.UpdateAllAuras then pcall(b.haHots.UpdateAllAuras, b.haHots) end
 end
 engine.hotFrames = function()
   local n = 0
@@ -1976,7 +2043,7 @@ function S.HealAssistAuraWatch(b)
   local c = b.haWatch
   if c and b.haWatchBtn then
     c:SetShown(l.dispelColor and true or false)
-    if b.haWatchUnit ~= u then b.haWatchUnit = u; pcall(c.SetUnit, c, u) end
+    if b.haWatchUnit ~= u then b.haWatchUnit = u; pcall(c.SetUnit, c, u); if c.UpdateAllAuras then pcall(c.UpdateAllAuras, c) end end
     local w = b.haWatchBtn
     if w.haWash then w.haWash:SetAlpha(l.dispelWash or 0.6) end
     if w.haIcon then w.haIcon:SetShown(l.dispelText and true or false) end
@@ -1990,7 +2057,10 @@ function S.HealAssistAuraWatch(b)
       end
       if d.haWatch then
         d.haWatch:Show()
-        if d.haWatchUnit ~= u then d.haWatchUnit = u; pcall(d.haWatch.SetUnit, d.haWatch, u) end
+        if d.haWatchUnit ~= u then
+          d.haWatchUnit = u; pcall(d.haWatch.SetUnit, d.haWatch, u)
+          if d.haWatch.UpdateAllAuras then pcall(d.haWatch.UpdateAllAuras, d.haWatch) end
+        end
       end
     elseif d.haWatch then d.haWatch:Hide() end
   end
@@ -2060,7 +2130,7 @@ local function paint(b)
   local raidOn = RAID.frame(b)
   if raidOn then nm = RAID.name(nm) end
   if not pcall(b.name.SetText, b.name, nm or "") then b.name:SetText("") end
-  pcall(RAID.paintRole, b, RAID.role(u))
+  pcall(RAID.paintRole, b, RAID.role(u), u)
   local dead, ghost, off = bool(try(UnitIsDead, u)), bool(try(UnitIsGhost, u)), UnitIsConnected and not bool(try(UnitIsConnected, u))
   local st = off and "Offline" or ghost and "Ghost" or dead and "Dead" or nil
   b.status:SetText(st or "")
@@ -3708,10 +3778,59 @@ function S:ShowHealAssist()
 end
 function S:HideHealAssist() if win then win:Hide() end end
 
-S:AddCommand("heal", "[check|test|preview|ladder|spells]", "HealAssist: healing frames with click casting and rank gauging", function(rest)
+-- /heal hots: what the heal-over-time rows and role icons see on your target (out of combat)
+function S.HealAssistHotReport()
+  local u = exists("target") and "target" or "player"
+  local set, n = S.HealAssistHotIDs()
+  local l = L()
+  local nm = try(UnitName, u)
+  if isSecret(nm) or not nm then nm = u end
+  S:Print("HealAssist heal-over-time check on " .. tostring(nm) .. ":")
+  print(string.format("  spells watched: %d, whose: %s, on: %s, engine: %s%s", n or 0, tostring(l.hotWho), tostring(l.hots),
+    tostring(engine.ok), engine.hotFail and (" |cffff7777refused: " .. tostring(engine.hotWhy) .. "|r") or ""))
+  print("  frames with a timer row: " .. tostring(engine.hotFrames()))
+  if not engine.open() then print("  |cffffd100auras are hidden from addons right now (combat or instance rules) - try out of combat|r") end
+  if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
+    local any = false
+    -- two passes: yours (the same PLAYER filter the row uses), then everyone's watched ones
+    local seen = {}
+    for pass, filter in ipairs({ "HELPFUL|PLAYER", "HELPFUL" }) do
+      for i = 1, 40 do
+        local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, u, i, filter)
+        if not ok or not a or isSecret(a) then break end
+        local id, iid, dur, an = a.spellId, a.auraInstanceID or a.spellId, a.duration, a.name
+        if not (isSecret(id) or isSecret(iid) or isSecret(dur)) and not seen[iid] and type(dur) == "number" and dur > 0
+          and (pass == 1 or set[id]) then
+          seen[iid] = true
+          any = true
+          if isSecret(an) then an = "?" end
+          print(string.format("  %s (%s) %s - %s", tostring(an), tostring(id), pass == 1 and "yours" or "someone else's",
+            set[id] and "|cff55ff55watched|r" or "|cffff7777NOT in the list|r"))
+        end
+      end
+    end
+    if not any then print("  no timed buffs from you on them right now") end
+  end
+  -- the target's own frame: is its row there, on the right person, shown?
+  for _, b in ipairs(kids or {}) do
+    local bu = b:GetAttribute("unit")
+    if bu and b:IsShown() and same(bu, u) then
+      local c = b.haHots
+      local w, h = 0, 0
+      if c then w, h = floor((c:GetWidth() or 0) + 0.5), floor((c:GetHeight() or 0) + 0.5) end
+      print(string.format("  their frame: row %s, watching %s, shown %s, size %dx%d, look %s", c and "yes" or "|cffff7777none|r",
+        tostring(b.haHotsUnit), tostring(c and c:IsShown()), w, h, tostring(b.haHotsSig)))
+      break
+    end
+  end
+  local r = RAID.roleRead(u)
+  print("  role the game gives: " .. tostring(r) .. (r == "SECRET" and " (hidden - the game draws the icon)" or ""))
+end
+S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: healing frames with click casting and rank gauging", function(rest)
   rest = S.Trim(rest or ""):lower()
   if rest == "preview" then S.HealAssistTest() return end
   if rest == "spells" then S:ShowHealAssistSpells() return end
+  if rest == "hots" then S.HealAssistHotReport() return end
   if rest == "ladder" then if combat() then S:Print("HealAssist: after combat.") else S.HealAssistLadder() end return end
   if rest == "test" then
     local l = L()

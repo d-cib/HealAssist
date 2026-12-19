@@ -95,7 +95,10 @@ local function newFrame(kind, name, parent, template)
       return true
     end
     function f:GetChildren() return table.unpack(self.__kids2) end
-    function f:SetUnit(u) self.__unit = u end
+    function f:SetUnit(u) self.__unit = u; self.__fullAfterUnit = false end
+    function f:UpdateAllAuras() self.__full = (self.__full or 0) + 1; self.__fullAfterUnit = true end
+    function f:SetFlowLayoutAnchorPoint(p) self.__anchorAt = p end
+    function f:SetFlowLayoutGrowthDirection(h, v) self.__growH, self.__growV = h, v end
     function f:SetAuraSlotEnabled() end
     function f:SetAuraGroupEnabled(k, on) self.__genabled = on end
     function f:SetEnabled(on) self.__enabled = on end
@@ -212,7 +215,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 34, "revision line registered")
+check(S.rev == 35, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -925,6 +928,66 @@ do
   check(tf1 and tf1.haRoleK == "TANK" and tf1.roleIcon.__shown, "roles: test mode's first person is a tank")
   S.HealAssistTest(false)
   UnitGroupRolesAssigned = nil
+end
+
+-- r35: rows get a full read, icons grow from their corner, hidden roles drawn by the game, /heal hots
+do
+  local RAID = S.HealAssistRaid
+  local LK = S.db.global.healAssist.look
+  AnchorUtil = { FlowDirection = { Left = -1, Right = 1, Up = 1, Down = -1 } }
+  local rk = kid("party1")
+  inCombat = false; secretMode = false
+  LK.hotPos = "TOPRIGHT"
+  rk.haHots, rk.haHotsSig, rk.haHotsBy, rk.haHotsP, rk.haHotsUnit = nil, nil, nil, nil, nil
+  S.HealAssistAuraWatch(rk)
+  check(rk.haHots and rk.haHots.__fullAfterUnit, "r35: a timer row gets a full aura read after it gets its person")
+  check(rk.haHots.__anchorAt == "TOPRIGHT" and rk.haHots.__growH == -1 and rk.haHots.__growV == -1, "r35: top-right icons grow to the left, downwards")
+  LK.hotPos = "BOTTOMLEFT"; S.HealAssistAuraWatch(rk)
+  check(rk.haHots.__anchorAt == "BOTTOMLEFT" and rk.haHots.__growH == 1 and rk.haHots.__growV == 1, "r35: bottom-left icons grow right, upwards")
+  LK.hotPos = "TOPLEFT"; S.HealAssistAuraWatch(rk)
+  -- Forever's second set of Renew ranks and the others' HoTs are watched
+  local set = select(1, S.HealAssistHotIDs())
+  check(set[425270] and set[774] and set[1311593] and set[1239242], "r35: Renew (Forever ranks), Rejuvenation, Light's Vigil, Riptide ids watched")
+  -- a hidden role: the game draws the icon
+  local painted
+  local paintedBy = {}
+  UnitFrameUtil = { UpdateUnitFrameRoleIcon = function(proxy) paintedBy[proxy.unit] = proxy end }
+  UnitGroupRolesAssigned = function(u) return SECRET end
+  fire("PLAYER_ROLES_ASSIGNED"); rk.__shown = true; S.HealAssistTick()
+  painted = paintedBy.party1
+  check(painted and painted.unit == "party1" and painted.roleIcon == rk.roleSecret and painted.optionTable.textureMap.HEALER, "r35: a hidden role is drawn by the game's own code")
+  check(not (rk.roleIcon and rk.roleIcon.__shown), "r35: our icon steps aside for the game's")
+  local calls = 0
+  UnitFrameUtil.UpdateUnitFrameRoleIcon = function(proxy) if proxy.unit == "party1" then calls = calls + 1 end end
+  for _ = 1, 10 do S.HealAssistTick() end
+  check(calls == 0, "r35: the game's role painter isn't re-run every tick (" .. calls .. " calls)")
+  GetPartyAssignment = function(what, u) return what == "MAINTANK" and u == "party1" end
+  fire("GROUP_ROSTER_UPDATE"); S.HealAssistTick()
+  check(rk.haRoleK == "MAINTANK" and rk.roleIcon.__shown, "r35: hidden role but raid main tank -> main tank icon")
+  GetPartyAssignment = nil
+  -- the role is re-read after a while even without an event
+  UnitGroupRolesAssigned = function(u) return u == "party1" and "TANK" or "NONE" end
+  local t0 = GetTime; local now = GetTime() + 5; GetTime = function() return now end
+  S.HealAssistTick()
+  check(rk.haRoleK == "TANK" and rk.roleIcon.__shown and not rk.roleSecret.__shown, "r35: roles set later show without a group event")
+  GetTime = t0
+  UnitGroupRolesAssigned, UnitFrameUtil = nil, nil
+  -- the check command runs
+  C_UnitAuras = C_UnitAuras or {}
+  local oldGet = C_UnitAuras.GetAuraDataByIndex
+  C_UnitAuras.GetAuraDataByIndex = function(u, i, f)
+    if f == "HELPFUL|PLAYER" and i == 1 then return { name = "Riptide", spellId = 1239243, auraInstanceID = 7, sourceUnit = SECRET, duration = 15 } end
+    if f == "HELPFUL" and i == 1 then return { name = SECRET, spellId = 1239243, auraInstanceID = 7, duration = 15 } end
+    if f == "HELPFUL" and i == 2 then return { name = SECRET, spellId = 774, auraInstanceID = 9, duration = 12 } end
+  end
+  local out = {}
+  local oldPrint = print; print = function(...) out[#out + 1] = table.concat({ ... }, " ") end
+  local okR, errR = pcall(S.HealAssistHotReport)
+  print = oldPrint
+  C_UnitAuras.GetAuraDataByIndex = oldGet
+  local txt = table.concat(out, "\n")
+  check(okR and txt:find("Riptide %(1239243%) yours") and txt:find("%? %(774%) someone else's"), "r35: report is safe with hidden names / casters:\n" .. txt)
+  check(okR and txt:find("Riptide") and txt:find("watched"), "r35: /heal hots lists your HoT on the target and that it's watched" .. (okR and "" or (": " .. tostring(errR))))
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)
