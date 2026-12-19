@@ -10,6 +10,7 @@ S.Changelog = {
   { v = "next",
     added = {
       "Heal-over-time timers: Riptide, Renew, Prayer of Mending, Rejuvenation, Regrowth and Wild Growth show on each frame as a small icon with the seconds left - yours or everyone's, also in combat. Settings on the new Auras tab. Riptide and Wild Growth can also be put on your clicks.",
+      "Raid mode: smaller frames in group columns when you're in a raid (or always, or never), with four ways to pick a rank that you can mix freely - three click areas (heavy, medium, light), hover a frame and press 1-5, a magnifier that pops up a full-size frame with all the rank zones, and letter badges (S, C, A, L) that say which click fits. Settings on the new Raid tab, and the heal-over-time icons get their own corner and size for raid frames.",
     },
     changed = {
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",

@@ -25,6 +25,7 @@ local function newFrame(kind, name, parent, template)
   function f:Hide() local was = self.__shown; self.__shown = false; if was and self.__scripts and self.__scripts.OnHide then self.__scripts.OnHide(self) end end
   function f:SetShown(v) self.__shown = v and true or false end
   function f:GetName() return self.__name end
+  function f:GetParent() return self.__parent end
   function f:GetWidth() return self.__w end
   function f:GetHeight() return self.__h end
   function f:SetSize(w, h) self.__w, self.__h = w, h end
@@ -103,7 +104,7 @@ local function newFrame(kind, name, parent, template)
     f.__refs = {}
     function f:SetFrameRef(l, fr) self.__refs[l] = fr end
     function f:GetFrameRef(l) return self.__refs[l] end
-    function f:WrapScript(fr, script, body) fr.__wrap = body; fr.__owner = self end
+    function f:WrapScript(fr, script, body) fr.__wraps = fr.__wraps or {}; fr.__wraps[script] = body; if script == "OnClick" then fr.__wrap = body end; fr.__owner = self end
   end
   frames[#frames + 1] = f
   if name then _G[name] = f end
@@ -211,7 +212,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 32, "revision line registered")
+check(S.rev == 33, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -298,7 +299,7 @@ S.db.global.healAssist.classes.SHAMAN.spells.HW = nil
 S:ShowHealAssist()
 local win = _G.CC_HealAssist
 check(win ~= nil, "window built")
-for i = 1, 4 do win.tabs:Select(i) end
+for i = 1, 6 do win.tabs:Select(i) end
 check(true, "all tabs selected without error")
 commands.heal("check")
 -- paint path (tooltip)
@@ -740,5 +741,136 @@ S.HealAssistEngine.hotFail, S.HealAssistEngine.hotWhy = nil, nil
 LK.hotWho = "mine"
 fire("PLAYER_REGEN_ENABLED")
 check(header.__attr.columnSpacing == 4 + 19, "columns spaced for the outside buttons: " .. tostring(header.__attr.columnSpacing))
+
+-- raid mode (r33): tiers, hover keys, magnifier, letter badges, own heal-over-time corner
+do
+  local RAID = S.HealAssistRaid
+  local LK = S.db.global.healAssist.look
+  local r = RAID.cfg()
+  check(r.when == "raid" and r.tiers and not r.keys and not r.mag and not r.badges and #r.keyList == 5, "raid: defaults (tiers on; keys, magnifier, letters off)")
+  r.keys = true
+  check(not RAID.on(), "raid: off in a party")
+  check(RAID.on(true), "raid: test mode with a raid-sized group previews it")
+  local tr = RAID.tierRanks("HW")
+  check(tr and tr[1] <= tr[2] and tr[2] <= tr[3], "raid: three tier ranks of Healing Wave " .. (tr and table.concat(tr, "/") or "nil"))
+  r.tier[2] = 99; local tr2 = RAID.tierRanks("HW"); r.tier[2] = nil
+  check(tr2[2] == tr[3], "raid: a chosen tier rank snaps down to a known rank")
+  check(RAID.short("Shift-L") == "S" and RAID.short("Ctrl-R") == "CR" and RAID.short("L") == "L" and RAID.short("Alt-M") == "AM", "raid: letter badges S / CR / L / AM")
+  check(RAID.name("Bartholomew") == "Bartho" and RAID.name("Zoë Ångström") == "Zoë Ån", "raid: names cut to 6 letters (UTF-8 safe)")
+  local kb = RAID.keyBind({ key = "5", spell = "group", rank = "smart" })
+  check(kb.kind == "smart" and kb.key == "CH", "raid: key 5 = smart Chain Heal")
+  check(RAID.keyBind({ spell = "cure:Cure Poison" }).cure == "Cure Poison" and RAID.keyBind({ spell = "target" }).kind == "target", "raid: cure / target keys")
+  -- join a raid
+  inCombat = false; secretMode = false
+  IsInRaid = function() return true end
+  fire("GROUP_ROSTER_UPDATE")
+  local rb = kid("party1")
+  check(RAID.on() and header.__attr.unitsPerColumn == 5 and rb.__w == 72 and rb.__h == 34, "raid: joined a raid -> small frames in columns of 5")
+  fire("PLAYER_REGEN_ENABLED")
+  check(rb.__attr["ha-key1"] == "1" and rb.__attr["type-hakey1"] == "spell" and rb.__attr["spell-hakey1"] ~= nil, "raid: key 1 casts on the frame (" .. tostring(rb.__attr["spell-hakey1"]) .. ")")
+  check(rb.__attr["ha-raid"] == true, "raid: frame marked as a raid frame")
+  local me = _G.CC_HealAssistSelf
+  check(me and me.__attr["ha-raid"] == nil and me.__w == S.db.global.healAssist.look.w, "raid: your own test frame stays a party-style frame")
+  -- a key with nothing to cast keeps its normal binding
+  r.keyList[2].spell = "none"; fire("PLAYER_REGEN_ENABLED")
+  check(rb.__attr["ha-key2"] == nil, "raid: a key set to Nothing isn't taken over")
+  r.keyList[2].spell = "main"; fire("PLAYER_REGEN_ENABLED")
+  local zs = 0 for _, z in ipairs(rb.haZones or {}) do if z.__shown then zs = zs + 1 end end
+  check(zs == 3 and rb.haZones[1].haRankText:find("^Heavy") and rb.haZones[3].haRankText:find("^Light"), "raid: three tier zones, heavy on the left (" .. zs .. ")")
+  check(rb.haZones[1].__attr["ha-zone"] and rb.haZones[1].__wraps and rb.haZones[1].__wraps.OnEnter, "raid: zones hand hover keys to their frame")
+  -- the hover snippet
+  local binds = {}
+  local function run(fr, script)
+    local env = setmetatable({ owner = fr.__owner or _G.CC_HealAssistSecure, self = fr }, { __index = _G })
+    local fn = assert(load(fr.__wraps[script], script, "t", env))
+    local ok, err = xpcall(fn, debug.traceback); if not ok then print(err) end
+    return ok
+  end
+  rb.SetBindingClick = function(self, pri, key, name, btn) binds[key] = { name, btn } end
+  rb.ClearBindings = function() for k in pairs(binds) do binds[k] = nil end end
+  check(rb.__wraps and rb.__wraps.OnEnter and rb.__wraps.OnLeave, "raid: frame wrapped for hover keys")
+  check(run(rb, "OnEnter") and binds["1"] and binds["1"][1] == rb:GetName() and binds["1"][2] == "hakey1" and binds["5"], "raid: hovering binds keys 1-5 to the frame")
+  run(rb, "OnLeave")
+  check(next(binds) == nil, "raid: leaving gives the keys back")
+  check(rb.__wraps.OnHide, "raid: a hidden frame gives its keys back too")
+  -- hovering a zone binds the keys to its frame
+  local z1 = rb.haZones[1]
+  z1.SetBindingClick = function(self, pri, key, name, btn) binds[key] = { name, btn } end
+  run(z1, "OnEnter")
+  check(binds["1"] and binds["1"][1] == rb:GetName(), "raid: over a zone, keys click the frame (its live rank)")
+  for k in pairs(binds) do binds[k] = nil end
+  -- live rank on a smart hover key, in combat
+  r.keyList[1].rank = "smart"; fire("PLAYER_REGEN_ENABLED")
+  check(rb.__attr["ha-k--hakey1"] == "s", "raid: smart key gets the live rank attributes")
+  fire("PLAYER_REGEN_DISABLED")
+  inCombat = true; secretMode = true
+  units.party1.hp = 880; fire("UNIT_HEALTH", "party1")
+  click(rb, "hakey1")
+  check(rb.__attr["spell-hakey1"] == 332, "raid: key 1 in combat at 12% -> Healing Wave R2 (332), got " .. tostring(rb.__attr["spell-hakey1"]))
+  inCombat = false; secretMode = false
+  r.keyList[1].rank = "tier1"
+  -- magnifier
+  r.mag = true
+  fire("PLAYER_REGEN_ENABLED")
+  S.HealAssistLayout()
+  local mag = _G.CC_HealAssistMag
+  local sec = _G.CC_HealAssistSecure
+  check(mag and sec.__refs["ha-mag"] == mag and sec.__attr["ha-mag-on"] == true, "raid: magnifier built and switched on")
+  run(rb, "OnEnter")
+  check(mag.__shown and mag.__attr.unit == "party1", "raid: hovering shows the magnifier for that person")
+  mag.IsUnderMouse = function() return false end
+  run(rb, "OnLeave")
+  check(not mag.__shown, "raid: leaving hides the magnifier")
+  check(mag.__attr["ha-src"] == rb:GetName(), "raid: magnifier knows which frame it shows")
+  mag.SetBindingClick = function(self, pri, key, name, btn) binds[key] = { name, btn } end
+  run(mag, "OnEnter")
+  check(binds["1"] and binds["1"][1] == rb:GetName(), "raid: keys over the magnifier click the frame it shows")
+  for k in pairs(binds) do binds[k] = nil end
+  -- a fight before the magnifier was ever used: its clicks are ready
+  mag.__attr.unit = nil
+  for k in pairs(mag.__attr) do if k:find("type") then mag.__attr[k] = nil end end
+  fire("PLAYER_REGEN_DISABLED")
+  check(mag.__attr.type1 == "spell" and mag.__attr.spell1 ~= nil, "raid: magnifier clicks set before its first hover (" .. tostring(mag.__attr.spell1) .. ")")
+  fire("PLAYER_REGEN_ENABLED")
+  mag.__attr.unit = "party1"; mag:Show()
+  S.HealAssistTick()
+  local mz = 0 for _, z in ipairs(mag.haZones or {}) do if z.__shown then mz = mz + 1 end end
+  check(mz > 3 and mag.haZones[1].__attr.unit == nil, "raid: magnifier has the full rank zones (" .. mz .. "), following its person")
+  check(not mag.haDispel and mag.haHots == nil, "raid: magnifier has no cure buttons or aura rows")
+  mag:Hide(); r.mag = false; S.HealAssistLayout()
+  check(sec.__attr["ha-mag-on"] == nil, "raid: magnifier off")
+  -- letter badges + short names
+  units.party1.name = "Bartholomew"
+  r.badges = true
+  units.party1.hp = 800; fire("UNIT_HEALTH", "party1"); fire("PLAYER_REGEN_ENABLED")
+  rb.__shown = true; S.HealAssistTick()
+  check(rb.haLetters and not rb.badge.__shown, "raid: letter badges replace the rank badge")
+  check(rb.name.__text == "Bartho", "raid: short name on the small frame: " .. tostring(rb.name.__text))
+  r.badges = false
+  -- heal-over-time corner per mode
+  rb.haHots, rb.haHotsSig, rb.haHotsBy, rb.haHotsP = nil, nil, nil, nil
+  S.HealAssistAuraWatch(rb)
+  check(rb.haHotsSig and rb.haHotsSig:find("TOPRIGHT"), "raid: heal-over-time icons in the raid corner (top right): " .. tostring(rb.haHotsSig))
+  r.hotPos = "BOTTOMLEFT"; S.HealAssistAuraWatch(rb)
+  check(rb.haHotsSig:find("BOTTOMLEFT"), "raid: raid corner can be moved")
+  -- leaving the raid mid-fight: the whole look waits for the end of the fight
+  inCombat = true
+  IsInRaid = function() return false end
+  fire("GROUP_ROSTER_UPDATE")
+  rb.__shown = true; S.HealAssistTick()
+  check(rb.__w == 72 and rb.name.__text == "Bartho" and RAID.frame(rb), "raid: left mid-fight -> still the raid look until it ends")
+  inCombat = false
+  fire("PLAYER_REGEN_ENABLED")
+  S.HealAssistAuraWatch(rb)
+  check(rb.haHotsSig:find("TOPLEFT") and rb.__w == LK.w, "raid: back in a party -> party corner and size")
+  LK.hotPos = "CENTER"; S.HealAssistAuraWatch(rb)
+  check(rb.haHotsSig:find("CENTER"), "party corner can be the middle")
+  LK.hotPos = "TOPLEFT"
+  r.when = "always"; fire("GROUP_ROSTER_UPDATE")
+  check(rb.__w == 72, "raid mode 'always' also in a party")
+  r.when = "never"; fire("GROUP_ROSTER_UPDATE")
+  check(rb.__w == LK.w, "raid mode 'never'")
+  r.when = "raid"; fire("GROUP_ROSTER_UPDATE")
+end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

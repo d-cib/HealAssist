@@ -89,7 +89,7 @@ local function newFrame(kind, name, parent, template)
     f.__refs = {}
     function f:SetFrameRef(l, fr) self.__refs[l] = fr end
     function f:GetFrameRef(l) return self.__refs[l] end
-    function f:WrapScript(fr, script, body) fr.__wrap = body; fr.__owner = self end
+    function f:WrapScript(fr, script, body) fr.__wraps = fr.__wraps or {}; fr.__wraps[script] = body; if script == "OnClick" then fr.__wrap = body end; fr.__owner = self end
   end
   frames[#frames + 1] = f
   if name then _G[name] = f end
@@ -290,6 +290,12 @@ check(anyPrinted(sr, "built in now"), "tells the player once")
 for _, c in ipairs({ { "PALADIN", false }, { "SHAMAN", true }, { "DRUID", true }, { "PRIEST", true } }) do
   local s = boot(c[1], {})
   check(s.HealAssistHotsMine() == c[2], c[1] .. (c[2] and " has" or " has no") .. " heal over time of its own")
+end
+-- raid hover key 5 ("group heal"): only classes that have one
+for _, c in ipairs({ { "PALADIN", "none" }, { "DRUID", "none" }, { "SHAMAN", "smart" }, { "PRIEST", "smart" } }) do
+  local s = boot(c[1], {})
+  local kb = s.HealAssistRaid.keyBind({ key = "5", spell = "group", rank = "smart" })
+  check(kb and kb.kind == c[2], c[1] .. ": raid key 5 (group heal) -> " .. tostring(kb and kb.kind))
 end
 print(errors == 0 and "ALL PASSED (modes)" or (errors .. " FAILED (modes)"))
 os.exit(errors == 0 and 0 or 1)

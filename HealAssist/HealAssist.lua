@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 32
+local REV = 33
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -253,6 +253,8 @@ local function store()
   return h
 end
 local function L() return store().look end
+local RAID = {}          -- raid mode (filled in before updateClicks)
+S.HealAssistRaid = RAID
 local function CL()
   local h, cls = store(), myClass()
   local c = h.classes[cls]
@@ -766,11 +768,236 @@ local function setAttr(b, k, v)
   b:SetAttribute(k, v)
 end
 -- point the clicks of one frame at the right spells (out of combat only)
+
+---------------------------------------------------------------------------
+-- Raid mode: smaller frames in group columns, and four ways to pick a rank that fit small
+-- frames - mixed however the player likes (each one is its own switch):
+--   tiers   three click areas on the bar: heavy (left third, where a low bar ends), medium,
+--           light (right third) - each casts a rank of your main heal you pick (or auto)
+--   keys    hover a frame and press a key (1-5 by default) = cast that key's spell / rank on them
+--           (override bindings set by a secure OnEnter snippet, like Clique - works in combat)
+--   mag     magnifier: hovering a small frame pops up a full-size frame beside it with the
+--           normal rank zones and badges; click on the big one (secure snippet, works in combat)
+--   badges  a letter on the frame says which modifier click fits their missing health
+--           (S = Shift, C = Ctrl, A = Alt, L = plain left click), drawn from the game's health
+-- When: in a raid group (default), always, or never. The heal-over-time icons have their own
+-- corner and size for raid frames.
+---------------------------------------------------------------------------
+do
+local RDEF = { when = "raid", w = 72, h = 34, perCol = 5, spacing = 2, names = 6,
+  tiers = true, keys = false, mag = false, badges = false, magScale = 1.3, magSide = "RIGHT",
+  hotPos = "TOPRIGHT", hotSize = 10 }
+local KEYDEF = { { key = "1", spell = "main", rank = "tier1" }, { key = "2", spell = "main", rank = "tier2" },
+  { key = "3", spell = "main", rank = "tier3" }, { key = "4", spell = "main", rank = "top" }, { key = "5", spell = "group", rank = "smart" } }
+local GROUPKEY = { SHAMAN = "CH", PRIEST = "POH" }
+RAID.TIERNAME = { "Light", "Medium", "Heavy" }
+function RAID.cfg()
+  local l = L()
+  local r = type(l.raid) == "table" and l.raid or {}
+  l.raid = r
+  for k, v in pairs(RDEF) do if r[k] == nil then r[k] = v end end
+  if type(r.keyList) ~= "table" then
+    r.keyList = {}
+    for i, d in ipairs(KEYDEF) do r.keyList[i] = { key = d.key, spell = d.spell, rank = d.rank } end
+  end
+  if type(r.tier) ~= "table" then r.tier = {} end
+  return r
+end
+-- is raid mode on? forTest: test mode with a raid-sized made-up group previews it
+function RAID.on(forTest)
+  local r = RAID.cfg()
+  if r.when == "never" then return false end
+  if r.when == "always" or forTest then return true end
+  return (IsInRaid and IsInRaid()) and true or false
+end
+-- raid look as laid out right now (the layout waits for the end of a fight, so the rest waits with it)
+RAID.applied = false
+function RAID.frame(b)
+  return RAID.applied and b and not b.haMag and b ~= S.HealAssistSelfBtn and true or false
+end
+function RAID.dims(forTest)
+  local l = L()
+  if RAID.on(forTest) then local r = RAID.cfg(); return r.w, r.h, r.perCol, r.spacing, "cols" end
+  return l.w, l.h, l.perCol, l.spacing, l.orient
+end
+-- the three tier ranks of a spell: chosen ones (snapped to a rank you know) or auto
+local trCache = {}
+function RAID.tierRanks(key)
+  local R = key and ranks(key)
+  if not R or not R.max then return nil end
+  local list, n, t = R.list, #R.list, RAID.cfg().tier
+  local c = trCache[key]
+  if c and c.R == R and c.t1 == t[1] and c.t2 == t[2] and c.t3 == t[3] then return c.out, c.auto end
+  local auto = { list[max(1, ceil(n * 0.3))], list[max(1, ceil(n * 0.65))], R.max }
+  local out = {}
+  for i = 1, 3 do
+    local want = tonumber(t[i]) or auto[i]
+    local got = list[1]
+    for _, x in ipairs(list) do if x <= want then got = x end end
+    out[i] = got
+  end
+  trCache[key] = { R = R, t1 = t[1], t2 = t[2], t3 = t[3], out = out, auto = auto }
+  return out, auto
+end
+function RAID.groupKey() local k = GROUPKEY[myClass()]; return k and SPELLS[k] and k or nil end
+-- a hover-key row { key, spell = "main" | "group" | <spell key> | "cure:<name>" | "target" | "none",
+-- rank = "smart" | "top" | "tier1..3" | number } -> a normal click binding
+function RAID.keyBind(row)
+  if type(row) ~= "table" then return nil end
+  local sp = row.spell
+  if sp == nil or sp == "none" then return { kind = "none" } end
+  if sp == "target" then return { kind = "target" } end
+  if type(sp) == "string" and sp:sub(1, 5) == "cure:" then return { kind = "cure", cure = sp:sub(6) } end
+  local key = sp
+  if sp == "main" then key = primaryKey() elseif sp == "group" then key = RAID.groupKey() end
+  if not key or not SPELLS[key] then return { kind = "none" } end
+  local rk = row.rank
+  if rk == "smart" then return { kind = "smart", key = key } end
+  if rk == "top" then return { kind = "max", key = key } end
+  local tn = type(rk) == "string" and tonumber(rk:match("^tier(%d)$"))
+  if tn then
+    local tr = RAID.tierRanks(key)
+    return tr and { kind = "rank", key = key, rank = tr[tn] } or { kind = "none" }
+  end
+  return { kind = "rank", key = key, rank = tonumber(rk) or 1 }
+end
+-- "Shift-L" -> "S", "Ctrl-R" -> "CR", "L" -> "L"
+function RAID.short(combo)
+  if type(combo) ~= "string" then return nil end
+  local t = combo:gsub("Shift%-", "S"):gsub("Ctrl%-", "C"):gsub("Alt%-", "A")
+  if #t > 1 then t = t:gsub("L$", "") end
+  return t
+end
+-- first n letters of a name (UTF-8 safe); 0 = whole name
+local nameCache, nameN = {}, nil
+function RAID.name(nm)
+  local n = tonumber(RAID.cfg().names) or 0
+  if n <= 0 or type(nm) ~= "string" or isSecret(nm) then return nm end
+  if nameN ~= n then wipe(nameCache); nameN = n end
+  local hit = nameCache[nm]
+  if hit then return hit end
+  local out, c = {}, 0
+  for ch in nm:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+    c = c + 1
+    if c > n then break end
+    out[c] = ch
+  end
+  hit = table.concat(out)
+  nameCache[nm] = hit
+  return hit
+end
+-- hover keys: which key casts what on this frame (out of combat; zones and the magnifier copy it)
+function RAID.keyAttrs(b, u, forCombat)
+  local r = RAID.cfg()
+  local on = r.keys and (RAID.frame(b) or (b.haMag and RAID.applied)) and true or false
+  for i = 1, 5 do
+    local row = r.keyList[i]
+    local kname = on and type(row) == "table" and type(row.key) == "string" and S.Trim(row.key) ~= "" and S.Trim(row.key):upper() or nil
+    local kb = kname and RAID.keyBind(row)
+    if kb and kb.kind == "none" then kname, kb = nil, nil end     -- nothing to cast: leave the key alone
+    setAttr(b, "ha-key" .. i, kname)
+    if kname and u then
+      local typ, spell = resolve(kb, u, forCombat)
+      if typ ~= nil then setAttr(b, "type-hakey" .. i, typ); setAttr(b, "spell-hakey" .. i, spell) end
+      if S.HealAssistLiveAttrs then S.HealAssistLiveAttrs(b, "", "-hakey" .. i, kb) end   -- smart keys: live rank
+    elseif S.HealAssistLiveAttrs then
+      S.HealAssistLiveAttrs(b, "", "-hakey" .. i, nil)
+    end
+  end
+end
+-- secure snippets on every frame, zone and the magnifier (run as secure code, also in combat)
+local ENTER = [=[
+  local f = self
+  if self:GetAttribute("ha-zone") then f = self:GetParent() end
+  -- keys click the frame itself (its live rank measures the bar); over the magnifier: the frame it shows
+  local nm, kf = f:GetName(), f
+  if f:GetAttribute("ha-ismag") then
+    nm = f:GetAttribute("ha-src")
+    kf = nm and owner:GetFrameRef("ha-src-" .. nm)
+  end
+  if nm and kf then
+    for i = 1, 5 do
+      local k = kf:GetAttribute("ha-key" .. i)
+      if k then self:SetBindingClick(true, k, nm, "hakey" .. i) end
+    end
+  end
+  local mag = owner:GetFrameRef("ha-mag")
+  if mag and owner:GetAttribute("ha-mag-on") and not f:GetAttribute("ha-ismag") and f:GetAttribute("ha-raid") then
+    mag:SetAttribute("unit", f:GetAttribute("unit"))
+    mag:SetAttribute("ha-src", f:GetName())
+    mag:ClearAllPoints()
+    if owner:GetAttribute("ha-mag-left") then mag:SetPoint("RIGHT", f, "LEFT", 2, 0) else mag:SetPoint("LEFT", f, "RIGHT", -2, 0) end
+    mag:Show()
+  end
+]=]
+local LEAVE = [=[
+  self:ClearBindings()
+  local mag = owner:GetFrameRef("ha-mag")
+  if mag and mag:IsShown() and not mag:IsUnderMouse(true) then mag:Hide() end
+]=]
+local HIDE = [=[
+  self:ClearBindings()
+  local mag = owner:GetFrameRef("ha-mag")
+  if mag and mag:IsShown() and mag:GetAttribute("ha-src") == self:GetName() then mag:Hide() end
+]=]
+RAID.ENTER, RAID.LEAVE, RAID.HIDE = ENTER, LEAVE, HIDE
+function RAID.wrap(f)
+  local sec = S.HealAssistSecureFrame
+  if not sec or not f or f.haWrapped or combat() then return end
+  f.haWrapped = true
+  local ok, err = pcall(sec.WrapScript, sec, f, "OnEnter", ENTER)
+  if ok then ok, err = pcall(sec.WrapScript, sec, f, "OnLeave", LEAVE) end
+  if ok then ok, err = pcall(sec.WrapScript, sec, f, "OnHide", HIDE) end
+  if ok and f:GetName() and not f.haMag and not f:GetAttribute("ha-zone") then sec:SetFrameRef("ha-src-" .. f:GetName(), f) end
+  if not ok then RAID.wrapWhy = tostring(err) end
+end
+-- the magnifier's size / side / on-off (out of combat)
+function RAID.layoutMag()
+  local m, sec = RAID.mag, S.HealAssistSecureFrame
+  if not m or not sec or combat() then return end
+  local l, r = L(), RAID.cfg()
+  local sc = max(1, min(2, tonumber(r.magScale) or 1.3))
+  m:SetSize(floor(l.w * sc + 0.5), floor(l.h * sc + 0.5))
+  m.haMarkSig = nil
+  local on = r.mag and RAID.applied and l.on and true or false
+  setAttr(sec, "ha-mag-on", on or nil)
+  setAttr(sec, "ha-mag-left", (r.magSide == "LEFT") or nil)
+  if not on then m:Hide() end
+end
+-- raid on/off follows the group (layout waits for the end of combat)
+-- heal-over-time corner / size: party frames and raid frames each have their own
+local CORNER = { TOPLEFT = { 2, -2 }, TOPRIGHT = { -2, -2 }, BOTTOMLEFT = { 2, 2 }, BOTTOMRIGHT = { -2, 2 }, CENTER = { 0, 0 } }
+RAID.CORNERS = { { value = "TOPLEFT", text = "Top left" }, { value = "TOPRIGHT", text = "Top right" },
+  { value = "BOTTOMLEFT", text = "Bottom left" }, { value = "BOTTOMRIGHT", text = "Bottom right" }, { value = "CENTER", text = "Middle" } }
+function RAID.hotSpot(b, forTest)
+  local l = L()
+  local raid
+  if forTest then raid = RAID.on(true) else raid = RAID.frame(b) end
+  local r = raid and RAID.cfg() or nil
+  local pos = raid and r.hotPos or l.hotPos
+  if not CORNER[pos] then pos = "TOPLEFT" end
+  return pos, (raid and r.hotSize or l.hotSize or 14)
+end
+function RAID.placeCorner(f, b, pos)
+  local o = CORNER[pos] or CORNER.TOPLEFT
+  f:SetPoint(pos, b.hp or b, pos, o[1], o[2])
+end
+RAID.lastOn = nil
+function RAID.check()
+  local on = RAID.on()
+  if on ~= RAID.lastOn then
+    RAID.lastOn = on
+    if S.HealAssistLayout then S.HealAssistLayout() end
+  end
+end
+end
+
 local function updateClicks(b, forCombat)
   if combat() then return end
   local u = b:GetAttribute("unit")
+  if b.haMag and not u then u = "player" end   -- the magnifier gets its person in combat: its clicks must be ready anyway
   -- can't read their health out of combat? let the secure click measure the bar instead
-  local blind = u and exists(u) and (function()
+  local blind = u and not b.haMag and exists(u) and (function()
     local cur, mx = try(UnitHealth, u), try(UnitHealthMax, u)
     return sec(cur, mx) or type(cur) ~= "number"
   end)() or nil
@@ -807,7 +1034,10 @@ local function updateClicks(b, forCombat)
       S.HealAssistLiveAttrs(b, mod, btn, bind)
     end
   end
+  setAttr(b, "ha-raid", RAID.frame(b) or nil)
+  RAID.keyAttrs(b, u, forCombat)
   if S.HealAssistZones then S.HealAssistZones(b) end
+  if b.haMag then return end           -- the magnifier changes person in combat: no fixed-unit parts
   if S.HealAssistDispelButtons then S.HealAssistDispelButtons(b) end
   if S.HealAssistAuraWatch then pcall(S.HealAssistAuraWatch, b) end
 end
@@ -831,8 +1061,10 @@ end
 local function makeZone(b, i)
   -- same template and click registration as the frame itself (that one casts fine);
   -- the plain action-button template ignored mouse-up clicks on this client
-  local z = CreateFrame("Button", nil, b, "SecureUnitButtonTemplate")
+  local zname = (b:GetName() or ("CC_HealAssistFrame" .. tostring(b.haIndex or 0))) .. "Zone" .. i
+  local z = CreateFrame("Button", zname, b, "SecureUnitButtonTemplate")
   z.haParent = b
+  z:SetAttribute("ha-zone", true)
   z:SetAttribute("useparent-unit", true)
   z:SetAttribute("unit", b:GetAttribute("unit"))
   z:RegisterForClicks("AnyUp")
@@ -844,6 +1076,7 @@ local function makeZone(b, i)
   z:HookScript("OnLeave", function() GameTooltip:Hide() end)
   z:HookScript("PostClick", function(self, button) if S.HealAssistNoteClick then S.HealAssistNoteClick(self, button) end end)
   b.haZones[i] = z
+  RAID.wrap(z)
   return z
 end
 function S.HealAssistZones(b)
@@ -851,25 +1084,41 @@ function S.HealAssistZones(b)
   b.haZones = b.haZones or {}
   local l = L()
   local key = primaryKey()
+  local raidOn = RAID.frame(b)
+  local rc = RAID.cfg()
+  local tierR = raidOn and rc.tiers and key and RAID.tierRanks(key) or nil
   -- nothing it depends on changed (spell, ranks, unit, size, on/off): skip - it ran with every click
   -- update (3 times a second per frame); a click you edit shows within a second (the time check)
   local pre = tostring(key) .. "|" .. (key and rwEntry(key).curves or "") .. "|" .. tostring(b:GetAttribute("unit")) .. "|"
     .. floor((b:GetWidth() or 0) + 0.5) .. "x" .. floor((b:GetHeight() or 0) + 0.5) .. "|" .. tostring(l.zones)
+    .. "|" .. (raidOn and ("R" .. (tierR and table.concat(tierR, ",") or "-")) or "N") .. "|" .. tostring(b:GetAttribute("ha-key1")) .. tostring(rc.keys)
   local nowT = GetTime()
   if b.haZonePre == pre and nowT - (b.haZoneAt or 0) < 1 then return end
   b.haZonePre, b.haZoneAt = pre, nowT
-  local wins = key and rankWindows(key) or {}
-  if not l.zones or #wins == 0 then
+  local zonesDef = {}
+  if raidOn then
+    -- raid: three tiers (heavy on the left, where a low bar ends) or no zones at all
+    if tierR then
+      for i = 1, 3 do
+        local t = 4 - i                                    -- left third = heavy (3), right third = light (1)
+        zonesDef[i] = { lo = (i - 1) / 3, hi = i / 3, r = tierR[t], tier = RAID.TIERNAME[t] }
+      end
+    end
+  elseif l.zones or b.haMag then
+    local wins = key and rankWindows(key) or {}
+    if #wins > 0 then
+      -- health above the first rank's step with "don't cast": a zone that casts nothing
+      table.sort(wins, function(a, c) return a.lo < c.lo end)
+      local top = wins[#wins].hi
+      for _, w in ipairs(wins) do zonesDef[#zonesDef + 1] = { lo = w.lo, hi = w.hi, r = w.r } end
+      if top < 1 then zonesDef[#zonesDef + 1] = { lo = top, hi = 1, r = nil } end
+    end
+  end
+  if #zonesDef == 0 then
     for _, z in ipairs(b.haZones) do z:Hide() end
     b.haZoneSig = nil
     return
   end
-  -- health above the first rank's step with "don't cast": a zone that casts nothing
-  table.sort(wins, function(a, c) return a.lo < c.lo end)
-  local top = wins[#wins].hi
-  local zonesDef = {}
-  for _, w in ipairs(wins) do zonesDef[#zonesDef + 1] = { lo = w.lo, hi = w.hi, r = w.r } end
-  if top < 1 then zonesDef[#zonesDef + 1] = { lo = top, hi = 1, r = nil } end
   -- layout (only when something changed)
   local W = max(1, (b:GetWidth() or l.w) - 2)
   local parts = { key, floor(W + 0.5), floor((b:GetHeight() or l.h) + 0.5) }
@@ -895,9 +1144,9 @@ function S.HealAssistZones(b)
   local unit = b:GetAttribute("unit")
   for i, zd in ipairs(zonesDef) do
     local z = b.haZones[i]
-    setAttr(z, "unit", unit)
+    setAttr(z, "unit", (not b.haMag) and unit or nil)       -- the magnifier's zones follow it (useparent-unit)
     local miss = (1 - (zd.lo + zd.hi) / 2) * 100
-    z.haRankText = zd.r and (sname(key) .. " Rank " .. zd.r) or "nothing (not hurt enough)"
+    z.haRankText = zd.r and ((zd.tier and (zd.tier .. ": ") or "") .. sname(key) .. " Rank " .. zd.r) or "nothing (not hurt enough)"
     for _, mod in ipairs(MODS) do
       local pre = mod ~= "" and (mod .. "-") or ""
       for btn = 1, 5 do
@@ -938,10 +1187,14 @@ local LIVE_SNIPPET = [=[
   if not owner:GetAttribute("ha-live") then return end
   if not PlayerInCombat() and not self:GetAttribute("ha-blind") then return end
   local btn = (button == "LeftButton" and 1) or (button == "RightButton" and 2) or (button == "MiddleButton" and 3) or (button == "Button4" and 4) or (button == "Button5" and 5)
-  if not btn then return end
-  local sh, ct, al = IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown()
   local mod = ""
-  if sh and not ct and not al then mod = "shift-" elseif ct and not sh and not al then mod = "ctrl-" elseif al and not sh and not ct then mod = "alt-" elseif sh or ct or al then return end
+  if button == "hakey1" or button == "hakey2" or button == "hakey3" or button == "hakey4" or button == "hakey5" then
+    btn = "-" .. button                     -- raid hover key: attributes are type-hakeyN / spell-hakeyN
+  else
+    if not btn then return end
+    local sh, ct, al = IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown()
+    if sh and not ct and not al then mod = "shift-" elseif ct and not sh and not al then mod = "ctrl-" elseif al and not sh and not ct then mod = "alt-" elseif sh or ct or al then return end
+  end
   local sfx = mod .. btn
   local kind = self:GetAttribute("ha-k-" .. sfx)
   if not kind then return end
@@ -1537,9 +1790,10 @@ local function durationFormatter()
 end
 local function hotLook(b)
   local l = L()
-  local size = max(8, min(l.hotSize or 14, floor((b:GetHeight() or 36) - 6)))
+  local pos, want = RAID.hotSpot(b)                 -- party and raid frames each have their own corner / size
+  local size = max(8, min(want, floor((b:GetHeight() or 36) - 6)))
   local room = max(1, floor(((b.hp and b.hp:GetWidth() or b:GetWidth() or 90) - 4) / (size + 2)))
-  return size, max(1, min(6, l.hotMax or 3, room)), (l.hotWho == "all") and "HELPFUL" or "HELPFUL|PLAYER", l.hotPos == "TOPRIGHT" and "TOPRIGHT" or "TOPLEFT"
+  return size, max(1, min(6, l.hotMax or 3, room)), (l.hotWho == "all") and "HELPFUL" or "HELPFUL|PLAYER", pos
 end
 local function dressHot(btn, size)
   pcall(btn.EnableMouse, btn, false)
@@ -1582,7 +1836,7 @@ local function makeHots(b, size, n, filter, pos)
   end
   c:SetSize(n * (size + 2), size)
   c:ClearAllPoints()
-  if pos == "TOPRIGHT" then c:SetPoint("TOPRIGHT", b.hp, "TOPRIGHT", -2, -2) else c:SetPoint("TOPLEFT", b.hp, "TOPLEFT", 2, -2) end
+  RAID.placeCorner(c, b, pos)
   c:SetFrameLevel(b.hp:GetFrameLevel() + 5)
   local sortM = AuraContainerSortMethod and (AuraContainerSortMethod.ExpirationOnly or AuraContainerSortMethod.Expiration)
   local sortD = AuraContainerSortDirection and AuraContainerSortDirection.Normal
@@ -1734,6 +1988,8 @@ local function paint(b)
   b.hp:SetStatusBarColor(r, g, bl)
   b.hp.bg:SetVertexColor(1, 1, 1, 1); b.hp.bg:SetColorTexture(r * 0.18, g * 0.18, bl * 0.18, 0.95)
   local nm = try(UnitName, u)
+  local raidOn = RAID.frame(b)
+  if raidOn then nm = RAID.name(nm) end
   if not pcall(b.name.SetText, b.name, nm or "") then b.name:SetText("") end
   local dead, ghost, off = bool(try(UnitIsDead, u)), bool(try(UnitIsGhost, u)), UnitIsConnected and not bool(try(UnitIsConnected, u))
   local st = off and "Offline" or ghost and "Ghost" or dead and "Dead" or nil
@@ -1747,10 +2003,16 @@ local function paint(b)
       if b.SetAlphaFromBoolean then pcall(b.SetAlphaFromBoolean, b, inR, 1, l.rangeAlpha) end
     elseif checked then b:SetAlpha(inR and 1 or l.rangeAlpha) else b:SetAlpha(1) end
   else b:SetAlpha(1) end
-  -- rank marks + badges
+  -- rank marks + badges (raid frames: no marks; letter badges if picked)
   local key = primaryKey()
-  layoutMarks(b, key)
+  layoutMarks(b, (not raidOn) and key or nil)
   local fight = combat()
+  b.haLetters = raidOn and RAID.cfg().badges and true or nil
+  if b.haLetters then
+    b.badge:Hide(); b.badgeBg:Hide(); b.haBadgeHC = nil
+    paintBadges(b, u, key, not st)
+    return
+  end
   -- health hidden: the game turns health into the rank number for the badge (live, also in combat)
   if l.badge and key and not st and healthHidden(u) and not (fight and l.combatBadge and curveState.ok ~= false) then
     local v = hcValue(u, key, "rank")
@@ -1778,7 +2040,8 @@ paintBadges = function(b, u, key, show)
     detectScale()
     if key and l.combatBadge and curveState.ok == nil then buildCurves(key) end   -- builds + checks the curves before the fight
   end
-  local list = (l.combatBadge and key and show) and buildCurves(key) or nil
+  local letters = b.haLetters
+  local list = ((l.combatBadge or letters) and key and show) and buildCurves(key) or nil
   for i = 1, max(#b.cbadges, list and #list or 0) do
     local cv = list and list[i]
     local fs = b.cbadges[i]
@@ -1789,7 +2052,10 @@ paintBadges = function(b, u, key, show)
         b.cbadges[i] = fs
       end
       local combo, castR = comboFor(key, cv.r)
-      if combo then
+      if letters then
+        -- raid letter badge: just which click (S / C / A / L) - the rank is in the click
+        fs:SetText("|cffffffff" .. (RAID.short(combo) or ("R" .. cv.r)) .. "|r")
+      elseif combo then
         -- what to press for this health: the click and the rank it casts
         fs:SetText("|cffffffff" .. combo .. "|r |cffffd100R" .. castR .. "|r")
       else
@@ -1819,6 +2085,7 @@ local function collectKids()
       local ok, err = pcall(styleKid, b)
       if not ok and S.report then S.report(err) end
       makeProbe(b, i)
+      RAID.wrap(b)                          -- raid hover keys / magnifier (no-op until the secure frame exists)
       kids[#kids + 1] = b
     end
   end
@@ -1829,24 +2096,32 @@ local function applyLayout()
   if combat() then pending = true return end
   pending = false
   local l = L()
+  RAID.lastOn = RAID.on()
+  RAID.applied = RAID.lastOn
+  local fw, fh, perCol, spacing, orient = RAID.dims()      -- raid mode: smaller frames in group columns
   anchor:SetScale(l.scale or 1)
-  for _, b in ipairs(kids) do b:SetSize(l.w, l.h); b.haMarkSig = nil end
-  header:SetAttribute("haW", l.w); header:SetAttribute("haH", l.h)
-  if l.orient == "rows" then
-    header:SetAttribute("point", "LEFT"); header:SetAttribute("xOffset", l.spacing + select(2, dispelRoom())); header:SetAttribute("yOffset", 0)
+  for _, b in ipairs(kids) do
+    if b == S.HealAssistSelfBtn then b:SetSize(l.w, l.h) else b:SetSize(fw, fh) end
+    b.haMarkSig = nil; b.haZonePre = nil
+    RAID.wrap(b)
+  end
+  header:SetAttribute("haW", fw); header:SetAttribute("haH", fh)
+  if orient == "rows" then
+    header:SetAttribute("point", "LEFT"); header:SetAttribute("xOffset", spacing + select(2, dispelRoom())); header:SetAttribute("yOffset", 0)
     header:SetAttribute("columnAnchorPoint", "TOP")
   else
-    header:SetAttribute("point", "TOP"); header:SetAttribute("xOffset", 0); header:SetAttribute("yOffset", -l.spacing)
+    header:SetAttribute("point", "TOP"); header:SetAttribute("xOffset", 0); header:SetAttribute("yOffset", -spacing)
     header:SetAttribute("columnAnchorPoint", "LEFT")
   end
-  header:SetAttribute("columnSpacing", l.spacing + (l.orient == "rows" and 0 or select(2, dispelRoom())))
+  header:SetAttribute("columnSpacing", spacing + (orient == "rows" and 0 or select(2, dispelRoom())))
   if S.HealAssistSelfBtn then
     local room = select(2, dispelRoom())
     S.HealAssistSelfBtn:ClearAllPoints()
     S.HealAssistSelfBtn:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -10 - room - ((l.dispel == "left") and room or 0), 0)
   end
-  header:SetAttribute("unitsPerColumn", l.perCol)
-  header:SetAttribute("maxColumns", ceil(40 / max(1, l.perCol)))
+  header:SetAttribute("unitsPerColumn", perCol)
+  header:SetAttribute("maxColumns", ceil(40 / max(1, perCol)))
+  RAID.layoutMag()
   header:SetAttribute("showSolo", (l.solo or not l.locked) and true or false)
   if S.HealAssistSelfBtn then S.HealAssistSelfBtn:SetShown(l.on and l.selfTest and true or false) end
   if l.on and not test.on and classMode() ~= "off" then header:Show() else header:Hide() end
@@ -1876,6 +2151,11 @@ local function tick()
       if clicks then updateClicks(b) end
       paint(b)
     end
+  end
+  local m = RAID.mag
+  if m and m:IsShown() then
+    if clicks then updateClicks(m) end
+    paint(m)
   end
 end
 
@@ -1956,16 +2236,17 @@ end
 
 placeTest = function()
   local l = L()
+  local fw, fh, perCol, spacing, orient = RAID.dims(test.size >= 10)
   for i, b in ipairs(test.frames) do
-    b:SetSize(l.w, l.h); b.haMarkSig = nil
+    b:SetSize(fw, fh); b.haMarkSig = nil
     b:ClearAllPoints()
     if i <= test.size then
       local k = i - 1
-      local col, row = floor(k / max(1, l.perCol)), k % max(1, l.perCol)
+      local col, row = floor(k / max(1, perCol)), k % max(1, perCol)
       local x, y
       local room = select(2, dispelRoom())
-      if l.orient == "rows" then x, y = row * (l.w + l.spacing + room), -col * (l.h + l.spacing)
-      else x, y = col * (l.w + l.spacing + room), -row * (l.h + l.spacing) end
+      if orient == "rows" then x, y = row * (fw + spacing + room), -col * (fh + spacing)
+      else x, y = col * (fw + spacing + room), -row * (fh + spacing) end
       b:SetPoint("TOPLEFT", anchor, "TOPLEFT", x, y)
       b:Show()
       if S.HealAssistDispelButtons then S.HealAssistDispelButtons(b) end
@@ -1979,15 +2260,17 @@ local function paintTest(b, i)
   if l.classColor then r, g, bl = fakeRGB(d.cls) end
   b.hp:SetStatusBarColor(r, g, bl)
   b.hp.bg:SetColorTexture(r * 0.18, g * 0.18, bl * 0.18, 0.95)
-  b.name:SetText(d.name)
+  b.name:SetText(RAID.on(test.size >= 10) and RAID.name(d.name) or d.name)
   b.status:SetText("")
   b.tgt:SetShown(i == 1)
   pcall(paintDispel, b, nil, d)
   b:SetAlpha((l.rangeFade and i == test.size and test.size > 3) and l.rangeAlpha or 1)   -- the last one shows the out-of-range fade
   healthText(b, nil, d.hp, d.max, false)
-  layoutMarks(b, primaryKey())
+  local raidT = RAID.on(test.size >= 10)
+  layoutMarks(b, (not raidT) and primaryKey() or nil)
   local key, rk = fakeResolve(i)
   local t = badgeFor(key, rk)
+  if raidT and RAID.cfg().badges and key and rk then t = RAID.short((comboFor(key, rk))) or t end
   b.badge:SetShown(l.badge and t ~= nil)
   b.badgeBg:SetShown(b.badge:IsShown())
   if t then b.badge:SetText((t:sub(1, 1) == "R" and "|cffffd100" or "|cff66ddff") .. t .. "|r") end
@@ -2003,9 +2286,10 @@ local function paintTest(b, i)
       fh.text = fh:CreateFontString(nil, "OVERLAY")
       b.fakeHot = fh
     end
-    local size = max(8, min(l.hotSize or 14, floor((b:GetHeight() or 36) - 6)))
+    local hpos, want = RAID.hotSpot(b, test.size >= 10)
+    local size = max(8, min(want, floor((b:GetHeight() or 36) - 6)))
     fh:SetSize(size, size); fh:ClearAllPoints()
-    if l.hotPos == "TOPRIGHT" then fh:SetPoint("TOPRIGHT", b.hp, "TOPRIGHT", -2, -2) else fh:SetPoint("TOPLEFT", b.hp, "TOPLEFT", 2, -2) end
+    RAID.placeCorner(fh, b, hpos)
     if not fh.hk then
       for _, k in ipairs(classKeys()) do if SPELLS[k] and SPELLS[k].hot then fh.hk = k; break end end
       fh.hk = fh.hk or "RENEW"
@@ -2112,6 +2396,7 @@ buildFrames = function()
   anchor:SetSize(20, 20)
 
   secure = CreateFrame("Frame", "CC_HealAssistSecure", UIParent, "SecureHandlerBaseTemplate")
+  S.HealAssistSecureFrame = secure
   header = CreateFrame("Frame", "CC_HealAssistGroup", anchor, "SecureGroupHeaderTemplate")
   header:SetPoint("TOPLEFT", anchor, "TOPLEFT", 0, 0)
   header:SetAttribute("template", "SecureUnitButtonTemplate")
@@ -2141,13 +2426,28 @@ buildFrames = function()
     me:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -10, 0)
     me:SetAttribute("unit", "player")
     me.haIndex = 41
-    styleKid(me); makeProbe(me, 41)
+    styleKid(me); makeProbe(me, 41); RAID.wrap(me)
     me.testTag = UI:Text(me.over, "|cffff9933TEST|r", "small", "LEFT"); me.testTag:SetPoint("BOTTOMLEFT", me, "TOPLEFT", 0, 2)
     me:Hide()
     kids[#kids + 1] = me
     S.HealAssistSelfBtn = me
   end)
   if not okMe and S.report then S.report(errMe) end
+  -- raid magnifier: one full-size frame that pops up beside the hovered small frame (secure snippet)
+  local okMag, errMag = pcall(function()
+    local m = CreateFrame("Button", "CC_HealAssistMag", anchor, "SecureUnitButtonTemplate")   -- same scale as the frames
+    m.haMag, m.haIndex = true, 42
+    m:SetAttribute("ha-ismag", true)
+    m:SetFrameStrata("DIALOG"); m:SetClampedToScreen(true)
+    m:SetSize(l.w, l.h)
+    styleKid(m)
+    m:Hide()
+    RAID.mag = m
+    secure:SetFrameRef("ha-mag", m)
+  end)
+  if not okMag and S.report then S.report(errMag) end
+  for _, b in ipairs(kids) do RAID.wrap(b) end
+  if RAID.mag then RAID.wrap(RAID.mag) end
   applyLayout()
 end
 
@@ -2320,6 +2620,7 @@ S:On("PLAYER_REGEN_DISABLED", function()
   if not header then return end
   if test.on then S.HealAssistTest(false); S:Print("HealAssist: test mode ended (combat).") end
   for _, b in ipairs(kids) do pcall(updateClicks, b, true) end
+  if RAID.mag then pcall(updateClicks, RAID.mag, true) end
 end)
 S:On("PLAYER_REGEN_ENABLED", function()
   if not header then return end
@@ -2355,7 +2656,11 @@ local function onHealth(_, u)
 end
 for _, ev in ipairs({ "UNIT_HEALTH", "UNIT_HEALTH_FREQUENT", "UNIT_MAXHEALTH", "UNIT_CONNECTION" }) do S:On(ev, onHealth) end
 S:On("UNIT_AURA", function(_, u) local b = u and byUnit[u]; if b then b.haDebDirty = true end end)
-S:On("GROUP_ROSTER_UPDATE", function() if header and not combat() then for _, b in ipairs(kids) do updateClicks(b) end end end)
+S:On("GROUP_ROSTER_UPDATE", function()
+  if not header then return end
+  RAID.check()                                    -- joined / left a raid: raid layout (after combat if needed)
+  if not combat() then for _, b in ipairs(kids) do updateClicks(b) end end
+end)
 S:Listen("LOGIN", function()
   local c = CL()
   if not L().on then return end
@@ -3127,11 +3432,11 @@ local function buildDispels(p)
   p.hwho = UI:Dropdown(p, 150, { { value = "mine", text = "Mine" }, { value = "all", text = "Everyone's" } }, L().hotWho,
     function(v) L().hotWho = v; hotChanged() end)
   p.hwho:SetPoint("TOPLEFT", 70, y)
-  local ql = UI:Text(p, "Corner:", "small"); ql:SetPoint("TOPLEFT", 240, y - 5)
-  p.hpos = UI:Dropdown(p, 130, { { value = "TOPLEFT", text = "Top left" }, { value = "TOPRIGHT", text = "Top right" } }, L().hotPos,
+  local ql = UI:Text(p, "Corner (party):", "small"); ql:SetPoint("TOPLEFT", 240, y - 5)
+  p.hpos = UI:Dropdown(p, 130, RAID.CORNERS, L().hotPos,
     function(v) L().hotPos = v; hotChanged() end)
-  p.hpos:SetPoint("TOPLEFT", 296, y); y = y - 32
-  p.hsize = UI:Slider(p, W - 40, "Timer icon size", 8, 24, 1, L().hotSize, function(v) L().hotSize = v; hotChanged() end)
+  p.hpos:SetPoint("TOPLEFT", 336, y); y = y - 32
+  p.hsize = UI:Slider(p, W - 40, "Timer icon size (party)", 8, 24, 1, L().hotSize, function(v) L().hotSize = v; hotChanged() end)
   p.hsize:SetPoint("TOPLEFT", 16, y); y = y - 28
   p.hmax = UI:Slider(p, W - 40, "Most icons per frame", 1, 6, 1, L().hotMax, function(v) L().hotMax = v; hotChanged() end)
   p.hmax:SetPoint("TOPLEFT", 16, y); y = y - 30
@@ -3177,6 +3482,120 @@ local function buildDispels(p)
   end
 end
 
+
+-- Raid tab: raid-mode frames and the four ways to pick ranks on small frames (mix any of them)
+local function buildRaid(p)
+  local R = RAID.cfg
+  local function changed() applyLayout(); refreshAll(); if test.on then placeTest() end; p:Refresh() end
+  local sf, c = UI:Scroll(p, W - 16, H - 90)
+  sf:SetPoint("TOPLEFT", 8, -4)
+  local y = -6
+  local hint = UI:Text(c, "|cffaaaaaaRaid frames are small, so the rank pins and 8 zones don't fit. Turn on any mix of the four helpers below - they all work in combat. Test mode with 10 or more made-up people shows the raid layout.|r", "small")
+  hint:SetPoint("TOPLEFT", 6, y); hint:SetWidth(W - 50); hint:SetJustifyH("LEFT"); y = y - 44
+  local wl = UI:Text(c, "Raid mode:", "small"); wl:SetPoint("TOPLEFT", 8, y - 5)
+  p.when = UI:Dropdown(c, 220, { { value = "raid", text = "When in a raid group" }, { value = "always", text = "Always (also in a party)" }, { value = "never", text = "Never" } }, R().when,
+    function(v) R().when = v; changed() end)
+  p.when:SetPoint("TOPLEFT", 110, y); y = y - 34
+  local function slider(label, key, lo, hi, step, fmt)
+    local s2 = UI:Slider(c, W - 60, label, lo, hi, step, R()[key], function(v) R()[key] = v; changed() end, fmt)
+    s2:SetPoint("TOPLEFT", 8, y); y = y - 28
+    p[key] = s2
+  end
+  slider("Frame width", "w", 40, 140, 1)
+  slider("Frame height", "h", 18, 60, 1)
+  slider("People per column", "perCol", 1, 10, 1)
+  slider("Spacing", "spacing", 0, 10, 1)
+  slider("Name letters (0 = all)", "names", 0, 12, 1)
+  y = y - 6
+  local function check(label, key, tip)
+    local ch = UI:Check(c, label, R()[key], function(v) R()[key] = v; changed() end, tip)
+    ch:SetPoint("TOPLEFT", 8, y); y = y - 26
+    p["c_" .. key] = ch
+  end
+  -- 1) tiers
+  check("1) Three click areas: heavy / medium / light", "tiers", "Left third of the bar = heavy heal, middle = medium, right third = light. Each casts the rank of your main heal picked below (Auto = about 30% / 65% / top rank).")
+  p.tiers = {}
+  for t = 3, 1, -1 do
+    local lab = UI:Text(c, RAID.TIERNAME[t] .. ":", "small"); lab:SetPoint("TOPLEFT", 34, y - 5)
+    local dd = UI:Dropdown(c, 150, function()
+      local out = { { value = "auto", text = "Auto" } }
+      local key = primaryKey()
+      if key then for _, o in ipairs(rankOptions(key)) do out[#out + 1] = o end end
+      return out
+    end, R().tier[t] or "auto", function(v) R().tier[t] = (v ~= "auto") and v or nil; changed() end)
+    dd:SetPoint("TOPLEFT", 110, y)
+    p.tiers[t] = dd; y = y - 30
+  end
+  -- 2) hover keys
+  check("2) Hover + key: point at a frame and press a key", "keys", "While the mouse is over a frame, these keys cast on that person (also in combat). Your normal key bindings come back when the mouse leaves.")
+  local spellOpts = function()
+    local out = { { value = "main", text = "Main heal" } }
+    if RAID.groupKey() then out[#out + 1] = { value = "group", text = "Group heal" } end
+    for _, k in ipairs(classKeys()) do out[#out + 1] = { value = k, text = sname(k) } end
+    for _, o in ipairs(cureOptions()) do out[#out + 1] = { value = "cure:" .. o.value, text = o.text } end
+    out[#out + 1] = { value = "target", text = "Target them" }
+    out[#out + 1] = { value = "none", text = "Nothing" }
+    return out
+  end
+  local rankOpts = { { value = "smart", text = "Smart" }, { value = "top", text = "Top rank" }, { value = "tier3", text = "Heavy tier" },
+    { value = "tier2", text = "Medium tier" }, { value = "tier1", text = "Light tier" } }
+  p.keyRows = {}
+  for i = 1, 5 do
+    local row = {}
+    row.key = UI:Edit(c, 50, 24, "key", function(_, txt)
+      R().keyList[i].key = S.Trim(txt or ""):upper(); changed()
+    end)
+    row.key:SetPoint("TOPLEFT", 34, y)
+    row.spell = UI:Dropdown(c, 170, spellOpts, R().keyList[i].spell, function(v) R().keyList[i].spell = v; changed() end)
+    row.spell:SetPoint("TOPLEFT", 92, y)
+    row.rank = UI:Dropdown(c, 140, rankOpts, R().keyList[i].rank, function(v) R().keyList[i].rank = v; changed() end)
+    row.rank:SetPoint("TOPLEFT", 270, y)
+    p.keyRows[i] = row; y = y - 30
+  end
+  -- 3) magnifier
+  check("3) Magnifier: hovering pops up a big frame with the full rank zones", "mag", "Click the big frame to cast - its zones and badges work like the party frames. Works in combat.")
+  local sl = UI:Text(c, "Side:", "small"); sl:SetPoint("TOPLEFT", 34, y - 5)
+  p.magSide = UI:Dropdown(c, 120, { { value = "RIGHT", text = "Right" }, { value = "LEFT", text = "Left" } }, R().magSide, function(v) R().magSide = v; changed() end)
+  p.magSide:SetPoint("TOPLEFT", 110, y); y = y - 32
+  slider("Magnifier size", "magScale", 1, 2, 0.05, function(v) return string.format("%.2f", v) end)
+  -- 4) letter badges
+  check("4) Letter badges: S / C / A / L shows which click fits", "badges", "A letter on each frame tells you which modifier click casts the right rank for their missing health (S = Shift, C = Ctrl, A = Alt, L = plain click). Also in combat.")
+  y = y - 6
+  local hl = UI:Text(c, "Heal-over-time corner (raid):", "small"); hl:SetPoint("TOPLEFT", 8, y - 5)
+  p.hotPos = UI:Dropdown(c, 140, RAID.CORNERS, R().hotPos, function(v) R().hotPos = v; changed() end)
+  p.hotPos:SetPoint("TOPLEFT", 200, y); y = y - 32
+  slider("Raid HoT icon size", "hotSize", 8, 24, 1)
+  p.status = UI:Text(c, "", "small"); p.status:SetPoint("TOPLEFT", 8, y); p.status:SetWidth(W - 50); p.status:SetJustifyH("LEFT")
+  y = y - 40
+  c:SetHeight(-y)
+  function p:Refresh()
+    local r = R()
+    self.when:SetValue(r.when)
+    for _, k in ipairs({ "w", "h", "perCol", "spacing", "names", "magScale", "hotSize" }) do self[k]:SetValue(r[k]) end
+    for _, k in ipairs({ "tiers", "keys", "mag", "badges" }) do self["c_" .. k]:SetChecked(r[k] and true or false) end
+    local key = primaryKey()
+    local tr, auto = RAID.tierRanks(key)
+    for t = 1, 3 do
+      local dd = self.tiers[t]
+      dd:SetValue(r.tier[t] or "auto")
+      dd.text:SetText(r.tier[t] and ("Rank " .. tostring(tr and tr[t] or r.tier[t])) or ("Auto" .. (auto and (" (Rank " .. auto[t] .. ")") or "")))
+    end
+    for i, row in ipairs(self.keyRows) do
+      local kr = r.keyList[i]
+      row.key:SetText(kr.key or "")
+      row.spell:SetValue(kr.spell); row.rank:SetValue(kr.rank)
+      local sp = kr.spell
+      row.rank:SetShown(sp ~= "target" and sp ~= "none" and not (type(sp) == "string" and sp:sub(1, 5) == "cure:"))
+    end
+    self.magSide:SetValue(r.magSide); self.hotPos:SetValue(r.hotPos)
+    local on = RAID.on()
+    local st = "Raid mode is " .. (on and "|cff55ff55on|r" or "|cff888888off|r") .. " right now."
+    if RAID.wrapWhy then st = st .. "\n|cffff7777Hover keys / magnifier refused:|r " .. RAID.wrapWhy end
+    if not key then st = st .. "\n|cffffd100No main heal on your clicks - tiers and \"Main heal\" keys do nothing.|r" end
+    self.status:SetText(st)
+  end
+end
+
 function S:RefreshHealAssist()
   if not win or not win:IsShown() then return end
   for _, p in ipairs(panes) do if p.Refresh and p:IsShown() then p:Refresh() end end
@@ -3184,8 +3603,8 @@ end
 
 local function build()
   win = UI:Window("CC_HealAssist", "HealAssist", W, H)
-  local names = { "Clicks", "Ranks", "Group heal", "Frames", "Auras" }
-  local builders = { buildClicks, buildRanks, buildGroup, buildLook, buildDispels }
+  local names = { "Clicks", "Ranks", "Group heal", "Frames", "Auras", "Raid" }
+  local builders = { buildClicks, buildRanks, buildGroup, buildLook, buildDispels, buildRaid }
   for i = 1, #names do
     local p = CreateFrame("Frame", nil, win)
     p:SetPoint("TOPLEFT", 0, -70); p:SetPoint("BOTTOMRIGHT", 0, 0)
