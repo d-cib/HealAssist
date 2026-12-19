@@ -215,7 +215,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 35, "revision line registered")
+check(S.rev == 36, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -987,6 +987,16 @@ do
   C_UnitAuras.GetAuraDataByIndex = oldGet
   local txt = table.concat(out, "\n")
   check(okR and txt:find("Riptide %(1239243%) yours") and txt:find("%? %(774%) someone else's"), "r35: report is safe with hidden names / casters:\n" .. txt)
+  local rep = S.db.global.healAssist.report
+  check(rep and type(rep.lines) == "table" and #rep.lines >= 5 and table.concat(rep.lines, "\n"):find("role: raw"), "r36: the check is saved for a /reload (" .. tostring(rep and #rep.lines) .. " lines)")
+  check(not table.concat(rep.lines, "\n"):find("line failed"), "r36: every report line formats:\n" .. table.concat(rep.lines, "\n"))
+  local rs = RAID.roleSize; RAID.roleSize = function() error("boom") end
+  print = function() end
+  local okE = pcall(S.HealAssistHotReport)
+  print = oldPrint
+  RAID.roleSize = rs
+  local rep2 = S.db.global.healAssist.report
+  check(okE and table.concat(rep2.lines, "\n"):find("report stopped"), "r36: an error inside the check is caught and the lines so far are still saved")
   check(okR and txt:find("Riptide") and txt:find("watched"), "r35: /heal hots lists your HoT on the target and that it's watched" .. (okR and "" or (": " .. tostring(errR))))
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))

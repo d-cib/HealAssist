@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 35
+local REV = 36
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -1894,6 +1894,7 @@ S.HealAssistHotsMine = function() local _, _, mine = hotIDs(); return mine end
 S.HealAssistHotIDs = function() local set = hotIDs(); return set, hotCache.n end
 -- seconds-left text: the engine needs a formatter (as KstyleUI passes); nil = use the swipe's numbers
 local hotFormatter                         -- only a found formatter is kept (the engine may load later)
+S.HealAssistHasFormatter = function() return hotFormatter ~= nil end
 local function durationFormatter()
   if not hotFormatter then
     local ok, f
@@ -3779,52 +3780,117 @@ end
 function S:HideHealAssist() if win then win:Hide() end end
 
 -- /heal hots: what the heal-over-time rows and role icons see on your target (out of combat)
+local hotReportBody
 function S.HealAssistHotReport()
+  -- every line is printed and also kept in the saved settings (healAssist.report), so it can be read after a /reload
+  local lines = {}
+  local function out(fmt, ...)
+    local ok, txt = pcall(string.format, fmt, ...)
+    if not ok or type(txt) ~= "string" or isSecret(txt) then txt = "(line failed: " .. (ok and "secret" or tostring(txt)) .. ")" end
+    lines[#lines + 1] = (txt:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""))
+    print("  " .. txt)
+  end
+  local ok, err = pcall(hotReportBody, out)
+  if not ok then out("report stopped: %s", tostring(err)) end
+  store().report = { at = date and date("%Y-%m-%d %H:%M:%S") or "?", lines = lines }
+end
+hotReportBody = function(out)
+  local function v(x) if isSecret(x) then return "<secret>" end return tostring(x) end
+  local function call(obj, m, ...)
+    if not obj then return "<none>" end
+    local args = { ... }
+    local ok, r = pcall(function() local f = obj[m]; if type(f) ~= "function" then return "<no " .. m .. ">" end return f(obj, (unpack or table.unpack)(args)) end)
+    if not ok then return "<err " .. tostring(r) .. ">" end
+    return v(r)
+  end
   local u = exists("target") and "target" or "player"
   local set, n = S.HealAssistHotIDs()
   local l = L()
   local nm = try(UnitName, u)
   if isSecret(nm) or not nm then nm = u end
-  S:Print("HealAssist heal-over-time check on " .. tostring(nm) .. ":")
-  print(string.format("  spells watched: %d, whose: %s, on: %s, engine: %s%s", n or 0, tostring(l.hotWho), tostring(l.hots),
-    tostring(engine.ok), engine.hotFail and (" |cffff7777refused: " .. tostring(engine.hotWhy) .. "|r") or ""))
-  print("  frames with a timer row: " .. tostring(engine.hotFrames()))
-  if not engine.open() then print("  |cffffd100auras are hidden from addons right now (combat or instance rules) - try out of combat|r") end
+  S:Print("HealAssist heal-over-time check on " .. tostring(nm) .. " (saved for a /reload):")
+  out("rev %s, unit %s, in raid %s, combat %s, auras readable %s", tostring(S.rev or REV), u, tostring(IsInRaid and IsInRaid()),
+    tostring(combat()), tostring(engine.open()))
+  out("spells watched: %d, whose: %s, on: %s, engine: %s%s, formatter: %s", n or 0, tostring(l.hotWho), tostring(l.hots),
+    tostring(engine.ok), engine.hotFail and (" refused: " .. tostring(engine.hotWhy)) or "", tostring(S.HealAssistHasFormatter and S.HealAssistHasFormatter()))
+  out("frames with a timer row: %s; AuraContainer engine loaded: %s", tostring(engine.hotFrames()),
+    tostring(C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("Blizzard_AuraContainer")))
   if C_UnitAuras and C_UnitAuras.GetAuraDataByIndex then
     local any = false
-    -- two passes: yours (the same PLAYER filter the row uses), then everyone's watched ones
     local seen = {}
     for pass, filter in ipairs({ "HELPFUL|PLAYER", "HELPFUL" }) do
       for i = 1, 40 do
         local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, u, i, filter)
-        if not ok or not a or isSecret(a) then break end
+        if not ok then out("aura read refused: %s", tostring(a)); break end
+        if not a then break end
+        if isSecret(a) then out("aura %d of %s: <secret>", i, filter); break end
         local id, iid, dur, an = a.spellId, a.auraInstanceID or a.spellId, a.duration, a.name
-        if not (isSecret(id) or isSecret(iid) or isSecret(dur)) and not seen[iid] and type(dur) == "number" and dur > 0
-          and (pass == 1 or set[id]) then
+        if isSecret(id) or isSecret(iid) then
+          if pass == 1 then any = true; out("one of your buffs: id <secret>") end
+        elseif not seen[iid] and (pass == 1 or set[id]) then
           seen[iid] = true
           any = true
           if isSecret(an) then an = "?" end
-          print(string.format("  %s (%s) %s - %s", tostring(an), tostring(id), pass == 1 and "yours" or "someone else's",
-            set[id] and "|cff55ff55watched|r" or "|cffff7777NOT in the list|r"))
+          out("%s (%s) %s, duration %s - %s", tostring(an), tostring(id), pass == 1 and "yours" or "someone else's", v(dur),
+            set[id] and "watched" or "NOT in the list")
         end
       end
     end
-    if not any then print("  no timed buffs from you on them right now") end
+    if not any then out("no buffs from you on them right now") end
   end
-  -- the target's own frame: is its row there, on the right person, shown?
+  -- the target's own frame (or yours): its timer row and role icon, as the game sees them
+  local found
   for _, b in ipairs(kids or {}) do
     local bu = b:GetAttribute("unit")
     if bu and b:IsShown() and same(bu, u) then
+      found = b
       local c = b.haHots
-      local w, h = 0, 0
-      if c then w, h = floor((c:GetWidth() or 0) + 0.5), floor((c:GetHeight() or 0) + 0.5) end
-      print(string.format("  their frame: row %s, watching %s, shown %s, size %dx%d, look %s", c and "yes" or "|cffff7777none|r",
-        tostring(b.haHotsUnit), tostring(c and c:IsShown()), w, h, tostring(b.haHotsSig)))
+      out("frame %s: unit %s, size %sx%s, shown %s, visible %s", tostring(b:GetName()), tostring(bu), call(b, "GetWidth"), call(b, "GetHeight"),
+        call(b, "IsShown"), call(b, "IsVisible"))
+      if c then
+        local _, pt, rel, rp, x, y = pcall(c.GetPoint, c, 1)
+        out("row: watching %s, look %s, shown %s, visible %s, enabled %s, alpha %s, size %sx%s, level %s (bar %s), point %s %s %s %s",
+          tostring(b.haHotsUnit), tostring(b.haHotsSig), call(c, "IsShown"), call(c, "IsVisible"), call(c, "IsEnabled"),
+          call(c, "GetEffectiveAlpha"), call(c, "GetWidth"), call(c, "GetHeight"), call(c, "GetFrameLevel"), call(b.hp, "GetFrameLevel"),
+          v(pt), v(rp), v(x), v(y))
+        local ch = { pcall(c.GetChildren, c) }
+        local kidsN = ch[1] and (#ch - 1) or 0
+        out("row buttons: %d%s", kidsN, ch[1] and "" or (" (" .. tostring(ch[2]) .. ")"))
+        for i = 1, math.min(kidsN, 4) do
+          local k = ch[i + 1]
+          out("  button %d: %s shown %s visible %s size %sx%s", i, call(k, "GetObjectType"), call(k, "IsShown"), call(k, "IsVisible"),
+            call(k, "GetWidth"), call(k, "GetHeight"))
+        end
+        if c.UpdateAllAuras and engine.open() then local ok, err = pcall(c.UpdateAllAuras, c); out("full aura read asked: %s", ok and "ok" or tostring(err)) end
+      else
+        out("row: none (built frames: %s)", tostring(engine.hotFrames()))
+      end
+      out("role icon: size %s, ours shown %s (%s), game's shown %s, game's paint failed %s, name inset %s", tostring(RAID.roleSize(b)),
+        b.roleIcon and call(b.roleIcon, "IsShown") or "none", tostring(b.haRoleK), b.roleSecret and call(b.roleSecret, "IsShown") or "none",
+        tostring(b.haSecretFail), tostring(b.haNameInset))
+      if b.roleSecret then out("game's icon: atlas %s, alpha %s, size %sx%s", call(b.roleSecret, "GetAtlas"), call(b.roleSecret, "GetAlpha"),
+        call(b.roleSecret, "GetWidth"), call(b.roleSecret, "GetHeight")) end
       break
     end
   end
-  local r = RAID.roleRead(u)
-  print("  role the game gives: " .. tostring(r) .. (r == "SECRET" and " (hidden - the game draws the icon)" or ""))
+  if not found then out("no HealAssist frame shows %s (target someone in your group)", u) end
+  local okR, raw = false, nil
+  if UnitGroupRolesAssigned then okR, raw = pcall(UnitGroupRolesAssigned, u) end
+  out("role: raw %s (%s), we read %s, UnitFrameUtil %s, painter %s", v(raw), UnitGroupRolesAssigned and (okR and "read" or "err") or "no API",
+    tostring(RAID.roleRead(u)), tostring(UnitFrameUtil ~= nil), tostring(UnitFrameUtil and UnitFrameUtil.UpdateUnitFrameRoleIcon ~= nil))
+  local counts = {}
+  local inRaid = IsInRaid and IsInRaid()
+  for i = 1, inRaid and 40 or 5 do
+    local uu = inRaid and ("raid" .. i) or (i == 1 and "player" or ("party" .. (i - 1)))
+    if exists(uu) then
+      local ok2, r2 = pcall(UnitGroupRolesAssigned or function() return nil end, uu)
+      local key = (not ok2) and "err" or isSecret(r2) and "secret" or tostring(r2)
+      counts[key] = (counts[key] or 0) + 1
+    end
+  end
+  local parts = {}
+  for k, c2 in pairs(counts) do parts[#parts + 1] = k .. "=" .. c2 end
+  out("roles in the group: %s", table.concat(parts, ", "))
 end
 S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: healing frames with click casting and rank gauging", function(rest)
   rest = S.Trim(rest or ""):lower()
