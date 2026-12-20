@@ -12,6 +12,7 @@ S.Changelog = {
       "Heal-over-time timers: Riptide, Renew, Prayer of Mending, Rejuvenation, Regrowth and Wild Growth show on each frame as a small icon with the seconds left - yours or everyone's, also in combat. Settings on the new Auras tab, and /healassist hots checks what your target has. Riptide and Wild Growth can also be put on your clicks.",
       "Raid mode: smaller frames in group columns when you're in a raid (or always, or never), with four ways to pick a rank that you can mix freely - three click areas (heavy, medium, light), hover a frame and press 1-5, a magnifier that pops up a full-size frame with all the rank zones, and letter badges (S, C, A, L) that say which click fits. Settings on the new Raid tab, and the heal-over-time icons get their own corner and size for raid frames.",
       "Role icons: a tank, healer or damage icon in the top-left corner of each frame (main tank / main assist in raids without roles), also where the game keeps roles hidden from addons. Switch it off on the Frames tab.",
+      "Debuff icons: up to 3 debuffs in the bottom-left corner of each frame with the time left, each bordered in its type's colour (Magic blue, Curse purple, Poison green, Disease brown) - also in combat. On the Auras tab.",
     },
     changed = {
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",

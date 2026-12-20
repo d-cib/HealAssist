@@ -88,6 +88,8 @@ local function newFrame(kind, name, parent, template)
       self.__gmax = opts and opts.maxFrameCount
       local btn = newFrame("AuraButton")
       btn.__calls = {}
+      btn.__dispel = {}
+      function btn:AddDispelTypeTexture(tx, o) table.insert(self.__dispel, { t = tx, o = o }) end
       for _, m in ipairs({ "SetIcon", "SetDurationCooldown", "SetApplicationCount", "SetDurationText" }) do
         btn[m] = function(self2, x) self2.__calls[m] = x end
       end
@@ -218,7 +220,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 42, "revision line registered")
+check(S.rev == 43, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -1058,6 +1060,41 @@ do
   local kb = kid("party1"); kb.__shown = true
   fire("PLAYER_REGEN_ENABLED"); S.HealAssistTick()
   check(not kb.badge.__shown and not kb.badgeBg.__shown, "r42: no R# badge on the frames")
+end
+-- r43: debuff icons in the bottom left, bordered in their type's colour
+do
+  local LK = S.db.global.healAssist.look
+  inCombat = false; secretMode = false
+  local kb = kid("party1")
+  kb.haDebuffs, kb.haDebSig, kb.haDebBy = nil, nil, nil
+  S.HealAssistAuraWatch(kb)
+  local c = kb.haDebuffs
+  check(c and c.__groupKey == "hadebuffs" and c.__gfilter == "HARMFUL" and c.__gmax == 3, "r43: debuff row: every harmful aura, 3 icons (" .. tostring(c and c.__gmax) .. ")")
+  check(c and c.__gcand == nil, "r43: no spell list on the debuff row")
+  check(c and c.__unit == "party1" and c.__fullAfterUnit and c:IsShown(), "r43: debuff row on the person, fully read, shown")
+  check(c and c.__anchorAt == "BOTTOMLEFT", "r43: debuff icons start in the bottom left: " .. tostring(c and c.__anchorAt))
+  local db = c and c.__gbtn
+  check(db and db.__w == 14 and db.__calls.SetIcon, "r43: debuff icons are sized and dressed")
+  local reg = db and db.__dispel and db.__dispel[1]
+  local cm = reg and reg.o and reg.o.customDispelColorMap
+  check(reg and reg.o.showWhenHarmful and cm and cm.Magic and cm.Curse and cm.Poison and cm.Disease, "r43: border coloured by the game per debuff type")
+  LK.debuffs = false; S.HealAssistAuraWatch(kb)
+  check(not c:IsShown() and c.__gmax == 0, "r43: debuff icons off")
+  LK.debuffs = true; S.HealAssistAuraWatch(kb)
+  check(c:IsShown() and c.__gmax == 3, "r43: and on again")
+  LK.debuffSize = 18; S.HealAssistAuraWatch(kb)
+  check(kb.haDebuffs ~= c and kb.haDebuffs.__gbtn.__w == 18, "r43: a new size builds a new row")
+  LK.debuffSize = 14; S.HealAssistAuraWatch(kb)
+  check(kb.haDebuffs.__gopts.layout.elementSpacing == 4, "r43: debuff icons spaced so their rings don't overlap")
+  kb.__shown = true; S.HealAssistTick()
+  local pt = kb.hpText.__points and kb.hpText.__points[1]
+  check(kb.haHpSide == "RIGHT", "r43: health text moves to the bottom right while debuff icons are on")
+  LK.debuffs = false; S.HealAssistTick()
+  check(kb.haHpSide == "LEFT", "r43: and back to the bottom left when they're off")
+  LK.debuffs = true; S.HealAssistTick()
+  -- the magnifier never gets aura rows
+  local mag = _G.CC_HealAssistMag
+  check(not mag or (mag.haDebuffs == nil and mag.haHots == nil), "r43: no debuff / timer row on the magnifier")
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

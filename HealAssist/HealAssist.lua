@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 42
+local REV = 43
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -207,7 +207,7 @@ local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
   locked = true, marks = true, markNums = false, badge = false, combatBadge = false,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
-  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16,
+  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3,
 }
 
 local function defaultBinds(cls)
@@ -986,6 +986,9 @@ local ROLES = {
   MAINASSIST = { "Interface\\GroupFrame\\UI-Group-MainAssistIcon", 0, 1, 0, 1 },
 }
 RAID.ROLES = ROLES
+-- test mode's made-up debuffs: a classic icon per type
+RAID.FAKE_DEB = { Magic = "Interface\\Icons\\Spell_Holy_DispelMagic", Curse = "Interface\\Icons\\Spell_Shadow_CurseOfTounges",
+  Poison = "Interface\\Icons\\Spell_Nature_CorrosiveBreath", Disease = "Interface\\Icons\\Spell_Nature_NullifyDisease" }
 -- the game's own role atlases, as EllesmereUI uses on WoW Forever (the old LFG texture file draws nothing
 -- there - seen in game 2026-12-19); the first one this client knows wins, else the texture above
 local ROLE_ATLAS = {
@@ -1541,8 +1544,20 @@ local function blizzText(b, u, cur, mx, mode)
   return ok
 end
 local function healthText(b, u, cur, mx, dead)
-  local mode = L().healthText or "percent"
+  local l = L()
+  local mode = l.healthText or "percent"
   local fs = b.hpText
+  -- debuff icons own the bottom-left corner: the health text moves to the bottom right (the old badge spot)
+  -- (raid letter badges sit in the bottom right: then it goes to the bottom centre)
+  local side = (l.debuffs and (l.debuffPos or "BOTTOMLEFT") == "BOTTOMLEFT") and "RIGHT" or "LEFT"
+  if side == "RIGHT" and b.haLetters then side = "CENTER" end
+  if b.haHpSide ~= side then
+    b.haHpSide = side
+    fs:ClearAllPoints()
+    if side == "CENTER" then fs:SetPoint("BOTTOM", 0, 5); fs:SetJustifyH("CENTER")
+    elseif side == "RIGHT" then fs:SetPoint("BOTTOMRIGHT", -5, 5); fs:SetJustifyH("RIGHT")
+    else fs:SetPoint("BOTTOMLEFT", 5, 5); fs:SetJustifyH("LEFT") end
+  end
   fs:SetAlpha(1)
   if mode == "none" or dead then fs:SetText("") return end
   if not sec(cur, mx) and type(cur) == "number" and type(mx) == "number" then
@@ -1980,30 +1995,32 @@ end
 -- on: group, its count, container (EllesmereUI's order); off: count 0, group, container
 local function hotSwitch(c, on)
   if not c then return end
+  local gk = c.haKey or "hahots"                 -- the row's group (heal over time / debuffs)
   local cap = c.SetAuraGroupMaxFrameCount and c.haHotN
   if on then
-    if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, "hahots", true) end
-    if cap then pcall(c.SetAuraGroupMaxFrameCount, c, "hahots", c.haHotN) end
+    if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, gk, true) end
+    if cap then pcall(c.SetAuraGroupMaxFrameCount, c, gk, c.haHotN) end
     if c.SetEnabled then pcall(c.SetEnabled, c, true) end
   else
-    if cap then pcall(c.SetAuraGroupMaxFrameCount, c, "hahots", 0) end
-    if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, "hahots", false) end
+    if cap then pcall(c.SetAuraGroupMaxFrameCount, c, gk, 0) end
+    if c.SetAuraGroupEnabled then pcall(c.SetAuraGroupEnabled, c, gk, false) end
     if c.SetEnabled then pcall(c.SetEnabled, c, false) end
   end
   c:SetShown(on)
 end
 S.HealAssistHotSwitchForTest = function(c, on) return hotSwitch(c, on) end
 
-local function makeHots(b, size, n, filter, pos)
-  local ids = hotIDs()
-  if hotCache.n == 0 or engine.hotFail then return nil end
+-- one row of aura icons in a corner of the frame (heal over time, debuffs): returns the container, or
+-- nil + why when the game refuses it. ids = only these spells (nil = every aura the filter passes).
+local function makeRow(b, gk, size, n, filter, pos, ids, dress, gap)
+  gap = gap or 2
   local c = newContainer(b)
-  if not c then return nil end
+  if not c then return nil, "no container" end
   if type(c.AddAuraGroup) ~= "function" then
-    engine.hotFail, engine.hotWhy = true, "this client's aura containers have no groups"
-    hotSwitch(c, false); return nil
+    hotSwitch(c, false); return nil, "this client's aura containers have no groups"
   end
-  c:SetSize(n * (size + 2), size)
+  c.haKey = gk
+  c:SetSize(n * (size + gap), size)
   c:ClearAllPoints()
   RAID.placeCorner(c, b, pos)
   -- lay the icons out from that corner (left corners grow right, right corners grow left)
@@ -2021,24 +2038,88 @@ local function makeHots(b, size, n, filter, pos)
   -- empty (count 0, default sort), then set its spell list, switch it on and give it its count
   -- (a client without those setters gets the group the old way: count and spell list inline)
   local sortM = AuraContainerSortMethod and AuraContainerSortMethod.Default
-  local late = c.SetAuraGroupCandidateFilters and c.SetAuraGroupMaxFrameCount and c.SetAuraGroupEnabled and true or false
-  local ok, err = pcall(c.AddAuraGroup, c, "hahots", filter, {
+  local late = c.SetAuraGroupMaxFrameCount and c.SetAuraGroupEnabled and (not ids or c.SetAuraGroupCandidateFilters) and true or false
+  local ok, err = pcall(c.AddAuraGroup, c, gk, filter, {
     maxFrameCount = late and 0 or n, sortMethod = sortM,
-    candidateFilters = (not late) and { includeSpellIDs = ids } or nil,
-    layout = { elementWidth = size, elementHeight = size, elementSpacing = 2, lineSpacing = 2 },
-    initializeFrame = function(btn) pcall(dressHot, btn, size) end,
+    candidateFilters = (ids and not late) and { includeSpellIDs = ids } or nil,
+    layout = { elementWidth = size, elementHeight = size, elementSpacing = gap, lineSpacing = gap },
+    initializeFrame = function(btn) pcall(dress, btn, size) end,
   })
-  if ok and late then ok, err = pcall(c.SetAuraGroupCandidateFilters, c, "hahots", { includeSpellIDs = ids }) end
-  if ok and late then ok, err = pcall(c.SetAuraGroupEnabled, c, "hahots", true) end
-  if ok and late then ok, err = pcall(c.SetAuraGroupMaxFrameCount, c, "hahots", n) end
+  if ok and late and ids then ok, err = pcall(c.SetAuraGroupCandidateFilters, c, gk, { includeSpellIDs = ids }) end
+  if ok and late then ok, err = pcall(c.SetAuraGroupEnabled, c, gk, true) end
+  if ok and late then ok, err = pcall(c.SetAuraGroupMaxFrameCount, c, gk, n) end
   if not ok then
-    engine.hotFail, engine.hotWhy = true, tostring(err)   -- refused once = refused for good: no retry storm
     hotSwitch(c, false)
-    return nil
+    return nil, tostring(err)
   end
   c.haHotN = n
   if c.SetEnabled then pcall(c.SetEnabled, c, true) end
   return c
+end
+local function makeHots(b, size, n, filter, pos)
+  local ids = hotIDs()
+  if hotCache.n == 0 or engine.hotFail then return nil end
+  local c, why = makeRow(b, "hahots", size, n, filter, pos, ids, dressHot)
+  if not c and why ~= "no container" then engine.hotFail, engine.hotWhy = true, why end   -- refused once = for good
+  return c
+end
+-- debuff icons: the heal-over-time look plus a border the game colours by the debuff's type
+-- (Magic / Curse / Poison / Disease, same colours as the bar wash; typeless ones keep the black edge)
+local function dressDebuff(btn, size)
+  dressHot(btn, size)
+  local tint = btn:CreateTexture(nil, "BACKGROUND", nil, 1)
+  tint:SetPoint("TOPLEFT", -2, 2); tint:SetPoint("BOTTOMRIGHT", 2, -2)
+  tint:SetTexture(WHITE); tint:SetVertexColor(0, 0, 0)   -- black until the game tints it (typeless debuffs)
+  if btn.AddDispelTypeTexture then
+    if not pcall(btn.AddDispelTypeTexture, btn, tint, { style = STYLE.PreserveAsset or 3, showWhenHarmful = true, customDispelColorMap = dispelColorMap(nil) }) then
+      tint:Hide()
+    end
+  else tint:Hide() end
+end
+-- the debuff row's look on this frame: size, count, corner
+local function debuffLook(b)
+  local l = L()
+  local want = RAID.frame(b) and RAID.cfg().hotSize or l.debuffSize or 14
+  local size = max(8, min(want, floor((b:GetHeight() or 36) - 6)))
+  local pos = l.debuffPos or "BOTTOMLEFT"
+  local width = (b.hp and b.hp:GetWidth() or b:GetWidth() or 90) - 4
+  if pos == "TOPLEFT" then local rs = RAID.roleSize(b); if rs > 0 then width = width - rs - 2 end end
+  local room = max(1, floor(width / (size + 4)))
+  return size, max(1, min(6, l.debuffMax or 3, room)), pos
+end
+local function watchDebuffs(b, u, open)
+  local l = L()
+  if not l.debuffs or engine.ok == false or engine.debuffFail then
+    if b.haDebuffs and b.haDebuffs:IsShown() then hotSwitch(b.haDebuffs, false) end
+    return
+  end
+  local size, n, pos = debuffLook(b)
+  local sig = size .. "|" .. n .. "|" .. pos .. (pos == "TOPLEFT" and ("+" .. RAID.roleSize(b)) or "")
+  b.haDebBy = b.haDebBy or {}
+  if b.haDebSig ~= sig then
+    local c = b.haDebBy[sig]
+    if not c then
+      if not open then waitFor(b) return end
+      local why
+      c, why = makeRow(b, "hadebuffs", size, n, "HARMFUL", pos, nil, dressDebuff, 4)   -- rings stick out 2 px
+      if not c then
+        if why ~= "no container" then engine.debuffFail, engine.debuffWhy = true, why end
+        return
+      end
+      b.haDebBy[sig] = c
+    end
+    if b.haDebuffs and b.haDebuffs ~= c then hotSwitch(b.haDebuffs, false) end
+    b.haDebuffs, b.haDebSig, b.haDebUnit = c, sig, nil
+  end
+  local fresh = false
+  if b.haDebUnit ~= u then b.haDebUnit = u; pcall(b.haDebuffs.SetUnit, b.haDebuffs, u); fresh = true end
+  if not b.haDebuffs:IsShown() then hotSwitch(b.haDebuffs, true); fresh = true end
+  if fresh and b.haDebuffs.UpdateAllAuras then pcall(b.haDebuffs.UpdateAllAuras, b.haDebuffs) end
+end
+engine.debuffFrames = function()
+  local n = 0
+  for _, b in ipairs(kids) do if b.haDebuffs and b.haDebuffs:IsShown() then n = n + 1 end end
+  return n
 end
 -- create / switch the heal-over-time row of a frame (out of combat)
 local function watchHots(b, u, open)
@@ -2085,6 +2166,7 @@ function S.HealAssistAuraWatch(b)
   local l = L()
   local u = b:GetAttribute("unit")
   pcall(watchHots, b, u, auraOpen())
+  pcall(watchDebuffs, b, u, auraOpen())
   local want = l.dispelEngine and (l.dispelColor or l.dispel ~= "off")
   if not want or engine.ok == false then
     if b.haWatch then b.haWatch:Hide() end
@@ -2497,6 +2579,23 @@ local function paintTest(b, i)
     fh.text:SetText(tostring(max(0, ceil(d.hotEnd - GetTime()))))
     fh:Show()
   elseif fh then fh:Hide() end
+  -- made-up debuff: icon in the bottom left with its type's colour around it
+  local fd = b.fakeDeb
+  if l.debuffs and d.debuff then
+    if not fd then
+      fd = CreateFrame("Frame", nil, b); fd:SetFrameLevel(b.hp:GetFrameLevel() + 5)
+      fd.ring = fd:CreateTexture(nil, "BACKGROUND"); fd.ring:SetPoint("TOPLEFT", -2, 2); fd.ring:SetPoint("BOTTOMRIGHT", 2, -2); fd.ring:SetTexture(WHITE)
+      fd.icon = fd:CreateTexture(nil, "ARTWORK"); fd.icon:SetAllPoints(); fd.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+      b.fakeDeb = fd
+    end
+    local want = (test.size >= 10 and RAID.on(true)) and RAID.cfg().hotSize or l.debuffSize or 14
+    local size = max(8, min(want, floor((b:GetHeight() or 36) - 6)))
+    fd:SetSize(size, size); fd:ClearAllPoints(); RAID.placeCorner(fd, b, l.debuffPos or "BOTTOMLEFT")
+    local c = DCOLOR[d.debuff] or { 0, 0, 0 }
+    fd.ring:SetVertexColor(c[1], c[2], c[3])
+    fd.icon:SetTexture(RAID.FAKE_DEB[d.debuff] or "Interface\\Icons\\INV_Misc_QuestionMark")
+    fd:Show()
+  elseif fd then fd:Hide() end
 end
 -- health drifts: hits on the tank, random hits, now and then a hit on everyone
 local function driftTest()
@@ -3664,7 +3763,13 @@ local function buildDispels(p)
   p.hsize:SetPoint("TOPLEFT", 16, y); y = y - 28
   p.hmax = UI:Slider(p, W - 40, "Most icons per frame", 1, 6, 1, L().hotMax, function(v) L().hotMax = v; hotChanged() end)
   p.hmax:SetPoint("TOPLEFT", 16, y); y = y - 30
-  y = y - 8
+  -- debuff icons in the bottom-left corner, bordered in their type's colour (one row: switch + size)
+  p.d1 = UI:Check(p, "Debuff icons (bottom left)", L().debuffs, function(v) L().debuffs = v; hotChanged() end,
+    "Up to 3 debuffs on each frame as icons with the time left, each with a border in its type's colour (Magic blue, Curse purple, Poison green, Disease brown). Drawn by the game - also in combat. Raid frames use the raid icon size.")
+  p.d1:SetPoint("TOPLEFT", 16, y)
+  p.dsize = UI:Slider(p, 250, "Debuff icon size", 8, 24, 1, L().debuffSize, function(v) L().debuffSize = v; hotChanged() end)
+  p.dsize:SetPoint("TOPLEFT", 300, y); y = y - 30
+  y = y - 4
   p.list = UI:Text(p, "", "normal"); p.list:SetPoint("TOPLEFT", 16, y); p.list:SetWidth(W - 32); p.list:SetJustifyH("LEFT")
   function p:Refresh()
     dispelCache = nil
@@ -3673,6 +3778,7 @@ local function buildDispels(p)
     self.c4:SetChecked(L().dispelEngine and true or false); self.wash:SetValue(L().dispelWash or 0.6)
     self.h1:SetChecked(L().hots and true or false); self.hwho:SetValue(L().hotWho or "mine"); self.hpos:SetValue(L().hotPos or "TOPLEFT")
     self.hsize:SetValue(L().hotSize or 14); self.hmax:SetValue(L().hotMax or 3)
+    self.d1:SetChecked(L().debuffs and true or false); self.dsize:SetValue(L().debuffSize or 14)
     local lines = { "|cffffd100Your cures:|r" }
     local have = dispelButtons()
     for _, info in ipairs(have) do lines[#lines + 1] = "|T" .. tostring(info.icon) .. ":16:16:0:0:64:64:5:59:5:59|t  " .. info.name .. "  |cffaaaaaa" .. info.typeList .. "|r" end
@@ -3690,7 +3796,7 @@ local function buildDispels(p)
     if not L().dispelEngine then st = "off"
     elseif eng.ok == false then st = "|cffff7777not available on this client|r - " .. tostring(eng.why or "")
     elseif (eng.built or 0) > 0 then st = "|cff55ff55working on " .. eng.built .. " frame(s), also in combat|r" .. (nWait > 0 and (" - " .. nWait .. " waiting") or "")
-    elseif nWait > 0 then st = "|cffffd100waiting: the game hides auras here right now - they're set up once auras are readable (outside the instance / after combat)|r"
+    elseif nWait > 0 then st = "|cffffd100waiting until auras are readable (after combat / outside the instance)|r"
     elseif eng.why then st = "|cffff7777refused|r - " .. tostring(eng.why)
     else st = "|cffffd100starting...|r" end
     lines[#lines + 1] = "\n|cffaaaaaaGame-drawn debuffs: " .. st .. "|r"
@@ -3702,6 +3808,14 @@ local function buildDispels(p)
     elseif nWait > 0 then hs = "|cffffd100waiting until auras are readable|r"
     else hs = "|cffffd100starting...|r" end
     lines[#lines + 1] = "|cffaaaaaaHeal-over-time timers: " .. hs .. "|r"
+    local ds
+    if not L().debuffs then ds = "off"
+    elseif eng.ok == false then ds = "|cffff7777not available on this client|r"
+    elseif eng.debuffFrames() > 0 then ds = "|cff55ff55working on " .. eng.debuffFrames() .. " frame(s), also in combat|r"
+    elseif eng.debuffWhy then ds = "|cffff7777refused|r - " .. tostring(eng.debuffWhy)
+    elseif nWait > 0 then ds = "|cffffd100waiting until auras are readable|r"
+    else ds = "|cffffd100starting...|r" end
+    lines[#lines + 1] = "|cffaaaaaaDebuff icons: " .. ds .. "|r"
     self.list:SetText(table.concat(lines, "\n"))
   end
 end
