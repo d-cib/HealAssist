@@ -274,7 +274,7 @@ check(w.HealAssistMode() == "heal" and _G.CC_HealAssistGroup ~= nil, "frames app
 -- a healer stays a healer
 local sh = boot("SHAMAN", { 331, 526 })
 check(sh.HealAssistMode() == "heal", "Shaman -> heal mode")
-check(sh.db.global.healAssist.classes.SHAMAN.binds["|1"].kind == "auto", "healer clicks unchanged")
+check(sh.db.global.healAssist.classes.SHAMAN.binds["|1"].kind == "smart", "healer clicks: left = rank by where you click (r47: was auto)")
 
 -- a Shaman who had added Riptide as a spell of their own: folded into the built-in Riptide, clicks moved
 CLASS = "SHAMAN"
@@ -300,7 +300,7 @@ do
   check(k == "RT" and r == 1, "r41: Riptide 408521 is Rank 1")
 end
 -- raid hover key 5 ("group heal"): only classes that have one
-for _, c in ipairs({ { "PALADIN", "none" }, { "DRUID", "none" }, { "SHAMAN", "smart" }, { "PRIEST", "smart" } }) do
+for _, c in ipairs({ { "PALADIN", "none" }, { "DRUID", "none" }, { "SHAMAN", "max" }, { "PRIEST", "max" } }) do
   local s = boot(c[1], {})
   local kb = s.HealAssistRaid.keyBind({ key = "5", spell = "group", rank = "smart" })
   check(kb and kb.kind == c[2], c[1] .. ": raid key 5 (group heal) -> " .. tostring(kb and kb.kind))

@@ -35,14 +35,19 @@ local function newFrame(kind, name, parent, template)
   function f:SetScript(k, fn) self.__scripts[k] = fn end
   function f:GetScript(k) return self.__scripts[k] end
   function f:HookScript(k, fn) self.__scripts[k] = fn end
-  function f:CreateTexture() return newFrame("Texture") end
-  function f:CreateFontString() local fs = newFrame("FontString"); function fs:SetText(t) self.__text = t end; function fs:GetText() return self.__text end; return fs end
+  -- r47: regions / children are tracked so the settings search can walk the window
+  function f:CreateTexture() local t = newFrame("Texture"); t.__parent = self; self.__regs = self.__regs or {}; table.insert(self.__regs, t); return t end
+  function f:CreateFontString() local fs = newFrame("FontString"); fs.__parent = self; self.__regs = self.__regs or {}; table.insert(self.__regs, fs); function fs:SetText(t) self.__text = t end; function fs:GetText() return self.__text end; return fs end
+  function f:GetRegions() return table.unpack(self.__regs or {}) end
+  function f:GetChildren() return table.unpack(self.__kidlist or {}) end
+  function f:GetObjectType() return self.__kind end
   function f:SetText(t) self.__text = t end
   function f:GetText() return self.__text end
   function f:HasFocus() return false end
   function f:GetChecked() return self.__checked end
   function f:SetChecked(v) self.__checked = v end
   f.__parent = parent
+  if type(parent) == "table" then parent.__kidlist = parent.__kidlist or {}; table.insert(parent.__kidlist, f) end
   if kind == "StatusBar" then
     f.__v, f.__max = 1, 1
     f.__tex = newFrame("Texture"); f.__tex.__bar = f
@@ -192,24 +197,24 @@ local function listen(m) for _, fn in ipairs(listeners[m] or {}) do fn() end end
 
 local UI = { ICON = setmetatable({}, { __index = function(_, k) return "i_" .. k end }) }
 function UI:Theme() return { gold = { 1, 0.8, 0.2 }, text = { 1, 1, 1 }, muted = { 0.5, 0.5, 0.5 } } end
-function UI:Text(parent) return parent:CreateFontString() end
+function UI:Text(parent, text) local fs = parent:CreateFontString(); fs.__text = text or ""; return fs end
 function UI:Window(name) local w = newFrame("Frame", name); w.__shown = false; return w end
-function UI:Button(parent, text, w, h, onClick) local b = newFrame("Button"); b.click = onClick; return b end
+function UI:Button(parent, text, w, h, onClick) local b = newFrame("Button", nil, parent); b.click = onClick; b.label = b:CreateFontString(); b.label.__text = text or ""; return b end
 function UI:PrimaryButton(parent, text, w, h, onClick) local b = newFrame("Button"); b.click = onClick; return b end
-function UI:Check(parent, label, checked, onChange) local c = newFrame("CheckButton"); c.change = onChange; c.__checked = checked; c.label = c:CreateFontString(); return c end
+function UI:Check(parent, label, checked, onChange) local c = newFrame("CheckButton", nil, parent); c.change = onChange; c.__checked = checked; c.label = c:CreateFontString(); c.label.__text = label or ""; return c end
 function UI:Slider(parent, w, label, lo, hi, step, value, onChange)
-  local s = newFrame("Slider"); s.v = value; s.change = onChange
+  local s = newFrame("Slider", nil, parent); s.v = value; s.change = onChange; s.label = s:CreateFontString(); s.label.__text = label or ""
   function s:SetValue(v) self.v = v end
   function s:GetValue() return self.v end
   return s
 end
-function UI:Edit() return newFrame("EditBox") end
+function UI:Edit(parent, w, h, ph, onEnter) local e = newFrame("EditBox", nil, parent); e.enter = onEnter; return e end
 function UI:Dropdown(parent, w, options, selected, onSelect)
-  local d = newFrame("Button"); d.text = d:CreateFontString(); d.options = options; d.select = onSelect
+  local d = newFrame("Button", nil, parent); d.text = d:CreateFontString(); d.options = options; d.select = onSelect
   function d:SetValue(v) self.value = v end
   return d
 end
-function UI:Scroll() local sf = newFrame("ScrollFrame"); return sf, newFrame("Frame") end
+function UI:Scroll(parent) local sf = newFrame("ScrollFrame", nil, parent); return sf, newFrame("Frame", nil, sf) end
 function UI:SubTabs(parent, names, onSelect)
   local t = newFrame("Frame"); function t:Select(i) self.current = i; onSelect(i) end; return t
 end
@@ -221,7 +226,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 46, "revision line registered")
+check(S.rev == 47, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -238,7 +243,7 @@ if os.getenv("HA_REFUSE") then
   fire("PLAYER_REGEN_ENABLED")
   local bb = kid("party1")
   check(S.HealAssistLiveBroken ~= nil, "refused live parts are noted")
-  check(bb.__attr.type1 == "spell" and bb.__attr.spell1 == 332, "frames still get their clicks when live rank is refused")
+  check(bb.__attr.type1 == "spell" and bb.__attr.spell1 == 939, "frames still get their clicks when live rank is refused")
   local okT = S.HealAssistTick(); check(okT, "tick still runs")
   check(bb.hp.__v == 860, "frame still painted")
   print(errors == 0 and "ALL PASSED (refused mode)" or (errors .. " FAILED"))
@@ -258,23 +263,20 @@ units.party1.hp = 860   -- 14% missing
 fire("PLAYER_REGEN_ENABLED")
 local b = kid("party1")
 check(b.__attr.type1 == "spell", "left click is a spell")
-check(b.__attr.spell1 == 332, "tank 14% -> Healing Wave rank 2 = 332, got " .. tostring(b.__attr.spell1))
+check(b.__attr.spell1 == 939, "r47: no health guess - left click on the frame = fallback (max) rank, got " .. tostring(b.__attr.spell1))
 check(b.__attr.type2 == "spell" and b.__attr.spell2 == 8008, "right smart LHW 14% -> rank 2 (8008), got " .. tostring(b.__attr.spell2))
 check(b.__attr["shift-spell1"] == 939, "shift-left max HW -> 939")
 check(b.__attr["ctrl-type1"] == "target", "ctrl-left target")
 check(b.__attr["ctrl-type2"] == "togglemenu", "ctrl-right menu")
 check(b.__attr["alt-type1"] == "target", "r45: alt-left is reserved for target")
 
--- cluster: tank, player and rogue hurt 20%, far one hurt too but out of jump range
+-- r47: no group-heal switch any more (was the "auto" click): everyone hurt still = the same click
 units.player.hp = 800; units.party1.hp = 790; units.party2.hp = 780; units.party3.hp = 500
 fire("PLAYER_REGEN_ENABLED")
-check(b.__attr.spell1 == 10622, "auto left -> Chain Heal rank 2 (all ~20% missing) got " .. tostring(b.__attr.spell1))
-local ok, v, n, usedPos = S.HealAssistCluster("party1", "CH")
-check(ok and n == 3 and usedPos and math.abs(v - 20) < 0.01, "cluster uses 3 nearest, min 20%, positions")
--- only one other hurt -> single heal
+check(b.__attr.spell1 == 939, "r47: a hurt group doesn't switch the left click to Chain Heal: " .. tostring(b.__attr.spell1))
+check(S.HealAssistCluster == nil, "r47: the cluster guess is gone")
+check(S.db.global.healAssist.classes.SHAMAN.binds["|1"].kind == "smart", "r47: Shaman left click = rank by where you click (was auto)")
 units.party2.hp = 1000
-fire("PLAYER_REGEN_ENABLED")
-check(b.__attr.spell1 == 913, "one other hurt -> Healing Wave by 21% -> rank 4 (913) got " .. tostring(b.__attr.spell1))
 
 -- combat: smart clicks switch to max rank before lockdown
 fire("PLAYER_REGEN_DISABLED")
@@ -292,7 +294,7 @@ check(b.__attr.spell1 == 939, "after combat 90% missing -> max HW rank")
 S.db.global.healAssist.look.castBy = "name"
 units.party1.hp = 950
 fire("PLAYER_REGEN_ENABLED")
-check(b.__attr.spell1 == "Healing Wave(Rank 1)", "cast by name: " .. tostring(b.__attr.spell1))
+check(b.__attr.spell1 == "Healing Wave(Rank 5)", "cast by name: " .. tostring(b.__attr.spell1))
 S.db.global.healAssist.look.castBy = "id"
 
 -- custom thresholds
@@ -308,7 +310,7 @@ S.db.global.healAssist.classes.SHAMAN.spells.HW = nil
 S:ShowHealAssist()
 local win = _G.CC_HealAssist
 check(win ~= nil, "window built")
-for i = 1, 6 do win.tabs:Select(i) end
+for i = 1, 5 do win.tabs:Select(i) end
 check(true, "all tabs selected without error")
 commands.heal("check")
 -- paint path (tooltip)
@@ -341,7 +343,7 @@ S.db.global.healAssist.look.badge = true; S.db.global.healAssist.look.combatBadg
 units.party1.hp = 870
 local okT, errT = S.HealAssistTick()
 check(okT, "tick out of combat " .. tostring(errT))
-check(b.badge.__text:find("R2") ~= nil, "badge shows R2 out of combat: " .. tostring(b.badge.__text))
+check(b.badge.__text:find("R5") ~= nil, "r47: the old badge shows what the frame casts (fallback R5), no health guess: " .. tostring(b.badge.__text))
 local marks = 0 for _, m in ipairs(b.marks) do if m.__shown then marks = marks + 1 end end
 check(marks >= 2 and marks <= 4, "rank ticks drawn, close ones merged, got " .. marks)
 inCombat = true
@@ -395,28 +397,12 @@ inCombat = true; secretMode = true
 units.party1.hp = 880                -- 12% missing
 fire("UNIT_HEALTH", "party1")       -- feeds the probe bar
 click(b, "LeftButton")
-check(b.__attr.spell1 == 332, "combat click at 12% -> Healing Wave R2 (332), got " .. tostring(b.__attr.spell1))
-check(b.__attr["ha-last"] == "R2", "last click label R2")
-units.party1.hp = 700
-fire("UNIT_HEALTH", "party1")
-click(b, "RightButton")
-check(b.__attr.spell2 == 8008, "combat right click 30% -> LHW R2 (max known) got " .. tostring(b.__attr.spell2))
--- group: three hurt 20% -> chain heal rank 2
-units.party1.hp = 800; units.player.hp = 790; units.party2.hp = 780
-for _, u in ipairs({ "player", "party1", "party2" }) do fire("UNIT_HEALTH", u) end
-click(b, "LeftButton")
-check(b.__attr.spell1 == 10622, "combat auto click, 3 hurt 20% -> Chain Heal R2 got " .. tostring(b.__attr.spell1))
--- shift-left (max) is not live: untouched
+check(b.__attr.spell1 == 939 and b.__attr["ha-last"] == nil, "r47: no live rank - a combat click keeps the fallback rank, got " .. tostring(b.__attr.spell1))
+check(_G.CC_HealAssistSecure.__attr["ha-live"] == false, "r47: live rank switched off for good")
+check(b.__attr["ha-k-1"] == nil and b.__attr["ha-k-2"] == nil, "r47: no live-rank attributes on the clicks")
 mods.shift = true; click(b, "LeftButton"); mods.shift = false
 check(b.__attr["shift-spell1"] == 939, "max binding untouched by snippet")
--- live off -> snippet does nothing
 inCombat = false; secretMode = false
-S.db.global.healAssist.classes.SHAMAN.live = false; S.HealAssistLiveHandler()
-fire("PLAYER_REGEN_DISABLED"); inCombat = true; secretMode = true
-units.party1.hp = 950; fire("UNIT_HEALTH", "party1"); click(b, "LeftButton")
-check(b.__attr.spell1 == 939, "live off: fallback max rank stays")
-inCombat = false; secretMode = false
-S.db.global.healAssist.classes.SHAMAN.live = true; S.HealAssistLiveHandler()
 -- self test frame
 local me = _G.CC_HealAssistSelf
 check(me and not me.__shown, "test frame exists, hidden by default")
@@ -425,12 +411,7 @@ check(me.__shown and me.__attr.unit == "player", "/ccenter heal test shows a fra
 units.player.hp = 850
 for _, u in ipairs(order) do fire("UNIT_HEALTH", u) end
 fire("PLAYER_REGEN_ENABLED")
-check(me.__attr.type1 == "spell" and me.__attr.spell1 == 547, "self frame left click 15% -> HW R3 (547) got " .. tostring(me.__attr.spell1))
-fire("PLAYER_REGEN_DISABLED"); inCombat = true; secretMode = true
-units.player.hp = 900; fire("UNIT_HEALTH", "player")
-click(me, "LeftButton")
-check(me.__attr.spell1 == 332, "self frame live combat click 10% -> R2 got " .. tostring(me.__attr.spell1))
-inCombat = false; secretMode = false
+check(me.__attr.type1 == "spell" and me.__attr.spell1 == 939, "self frame left click = fallback rank (no health guess) got " .. tostring(me.__attr.spell1))
 commands.heal("test")
 check(not me.__shown, "test toggles off")
 -- cast check: the game casts a different rank by ID -> switch to name
@@ -442,8 +423,10 @@ inCombat = false; secretMode = false
 S.db.global.healAssist.look.castBy = "id"
 units.party1.hp = 880
 for _, u in ipairs(order) do units[u].hp = (u == "party1") and 880 or 1000; fire("UNIT_HEALTH", u) end
+local savedLeft = S.db.global.healAssist.classes.SHAMAN.binds["|1"]
+S.db.global.healAssist.classes.SHAMAN.binds["|1"] = { kind = "rank", key = "HW", rank = 2 }
 fire("PLAYER_REGEN_ENABLED")
-check(b.__attr.spell1 == 332, "out of combat 12% -> R2 by id")
+check(b.__attr.spell1 == 332, "a set Rank 2 click -> R2 by id")
 b.__scripts.PostClick(b, "LeftButton")
 fire("UNIT_SPELLCAST_SENT", "player", "Tank", "guid", 939)    -- the game cast rank 5 instead
 check(S.db.global.healAssist.look.castBy == "name", "rank mismatch switches to cast by name")
@@ -468,15 +451,15 @@ check(S.db.global.healAssist.look.castBy == "id" and printed == 0, "r41: an id t
 fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 332)
 check(S.HealAssistLastCast().got == 2, "r41: the next event with the real rank is still checked")
 S.Print = oldP; C_Spell = savedCS
+S.db.global.healAssist.classes.SHAMAN.binds["|1"] = savedLeft
 -- health hidden out of combat: percent API, then the secure click measures the bar
 secretMode = true
 local savedHP = UnitHealthPercent
 UnitHealthPercent = function(u) return SECRET end
 units.party1.hp = 850; fire("UNIT_HEALTH", "party1")
 fire("PLAYER_REGEN_ENABLED")
-check(b.__attr["ha-blind"] == true, "hidden health out of combat -> secure click gauges")
 click(b, "LeftButton")
-check(b.__attr.spell1 == 547, "out-of-combat secure click at 15% -> R3 (547), got " .. tostring(b.__attr.spell1))
+check(b.__attr.spell1 == 939, "r47: hidden health out of combat - a click casts what it's set to (no gauging), got " .. tostring(b.__attr.spell1))
 UnitHealthPercent = savedHP
 secretMode = false
 fire("PLAYER_REGEN_ENABLED")
@@ -537,29 +520,13 @@ do
   units.party1.hp = 850
   fire("PLAYER_REGEN_ENABLED")
   local v = b.__attr.spell1
-  check(getmetatable(v) == BOX and v.v == 547, "hidden health: spell attribute = game-picked ID 547 (R3 at 15%), got " .. tostring(v and v.v or v))
+  check(v == 939 and getmetatable(b.__attr.spell2) ~= BOX, "r47: hidden health - no game-picked rank in the click any more, got " .. tostring(v))
   check(b.__attr.type1 == "spell", "type stays spell")
-  check(getmetatable(b.__attr.spell2) == BOX and b.__attr.spell2.v == 8008, "LHW (2 ranks known, 15% -> R2) via curve too? got " .. tostring(getmetatable(b.__attr.spell2) == BOX and b.__attr.spell2.v or b.__attr.spell2))
-  S.HealAssistTick()
-  check(fs.__text == "[R3]", "badge shows the game-picked rank: " .. tostring(fs.__text))
   inCombat = true
   units.party1.hp = 600
   fire("UNIT_HEALTH", "party1"); S.HealAssistTick()
   check(#b.cbadges >= 5, "in combat the stacked badges (with the click to press) take over")
   inCombat = false
-  -- the game refuses to cast from it: two clicks with no cast -> switch off
-  b.__scripts.PostClick(b, "LeftButton")
-  b.__scripts.PostClick(b, "LeftButton")
-  check(S.HealAssistHC.attrOK == false, "two clicks without a cast -> game-picked rank switched off")
-  check(getmetatable(b.__attr.spell1) ~= BOX, "attributes back to plain spell IDs")
-  S.HealAssistHC.attrOK = nil; S.HealAssistHC.misses = 0
-  fire("PLAYER_REGEN_ENABLED")
-  local realAfter = C_Timer.After
-  C_Timer.After = function() end          -- the 1.2 s check hasn't fired yet when the cast arrives
-  b.__scripts.PostClick(b, "LeftButton")
-  fire("UNIT_SPELLCAST_SENT", "player", "x", "g", 547)
-  C_Timer.After = realAfter
-  check(S.HealAssistHC.attrOK == true, "a cast after the click confirms it works")
   string.format = realfmt; UnitHealthPercent = oldPct; fs.SetText = setText
 end
 -- rank ladder + combat badge says which click
@@ -640,7 +607,7 @@ check(b.dispelText.__text:find("Curse"), "show all types when 'only mine' is off
 S.db.global.healAssist.look.dispel = "off"; fire("PLAYER_REGEN_ENABLED")
 check(not db.__shown, "cure buttons off")
 S.db.global.healAssist.look.dispel = "right"; S.db.global.healAssist.look.dispelMine = true
-win.tabs:Select(5); check(true, "Dispels tab builds")
+win.tabs:Select(4); check(true, "Dispels tab builds")
 -- ranks page, visual view
 
 win.tabs:Select(2)
@@ -798,7 +765,8 @@ do
   check(RAID.short("Shift-L") == "S" and RAID.short("Ctrl-R") == "CR" and RAID.short("L") == "L" and RAID.short("Alt-M") == "AM", "raid: letter badges S / CR / L / AM")
   check(RAID.name("Bartholomew") == "Bartho" and RAID.name("Zoë Ångström") == "Zoë Ån", "raid: names cut to 6 letters (UTF-8 safe)")
   local kb = RAID.keyBind({ key = "5", spell = "group", rank = "smart" })
-  check(kb.kind == "smart" and kb.key == "CH", "raid: key 5 = smart Chain Heal")
+  check(kb.kind == "max" and kb.key == "CH", "r47: an old smart hover key = top rank Chain Heal (no health guess)")
+  check(S.db.global.healAssist.look.raid.keyList[5].rank == "top", "r47: default key 5 = group heal top rank")
   check(RAID.keyBind({ spell = "cure:Cure Poison" }).cure == "Cure Poison" and RAID.keyBind({ spell = "target" }).kind == "target", "raid: cure / target keys")
   -- join a raid
   inCombat = false; secretMode = false
@@ -839,15 +807,9 @@ do
   run(z1, "OnEnter")
   check(binds["1"] and binds["1"][1] == rb:GetName(), "raid: over a zone, keys click the frame (its live rank)")
   for k in pairs(binds) do binds[k] = nil end
-  -- live rank on a smart hover key, in combat
+  -- r47: an old saved "smart" hover key turns into the top rank, no live rank
   r.keyList[1].rank = "smart"; fire("PLAYER_REGEN_ENABLED")
-  check(rb.__attr["ha-k--hakey1"] == "s", "raid: smart key gets the live rank attributes")
-  fire("PLAYER_REGEN_DISABLED")
-  inCombat = true; secretMode = true
-  units.party1.hp = 880; fire("UNIT_HEALTH", "party1")
-  click(rb, "hakey1")
-  check(rb.__attr["spell-hakey1"] == 332, "raid: key 1 in combat at 12% -> Healing Wave R2 (332), got " .. tostring(rb.__attr["spell-hakey1"]))
-  inCombat = false; secretMode = false
+  check(r.keyList[1].rank == "top" and rb.__attr["ha-k--hakey1"] == nil and rb.__attr["spell-hakey1"] == 939, "r47: old smart hover key -> top rank, got " .. tostring(rb.__attr["spell-hakey1"]))
   r.keyList[1].rank = "tier1"
   -- magnifier
   r.mag = true
@@ -1187,6 +1149,105 @@ do
   for _, r in ipairs(cp.rows) do if r.key == "alt|1" then row = r end end
   check(row and row.fixed ~= nil and not row.kind.__shown, "r45: Clicks tab shows alt-left as a fixed Target row")
   row:Refresh(); check(not row.kind.__shown, "r45: refresh keeps the alt-left menus hidden")
+end
+-- r47: no health guessing; rank switches; settings search
+do
+  inCombat = false; secretMode = false
+  local c = S.db.global.healAssist.classes.SHAMAN
+  -- an old saved profile: auto click + "rank gauged before the fight"
+  c.binds["|2"] = { kind = "auto", key = "LHW" }; c.combat = "keep"; c.noGuessV1 = nil; c.live = true
+  fire("PLAYER_REGEN_ENABLED")
+  check(c.binds["|2"].kind == "smart" and c.combat == "max" and c.live == false, "r47: old auto click -> rank by where you click, keep -> max, live off")
+  local kb = kid("party1")
+  check(kb.__attr.spell2 == 8008, "r47: right click casts the fallback (top known LHW) on the frame: " .. tostring(kb.__attr.spell2))
+  -- zones still cast by where you click (one per used rank)
+  local function zonesShown(f) local n = 0; for _, z in ipairs(f.haZones or {}) do if z.__shown then n = n + 1 end end; return n end
+  local before = zonesShown(kb)
+  check(before >= 4, "r47: rank zones still there, one per rank (" .. before .. ")")
+  -- switch Healing Wave rank 5 off: top rank becomes 4, zones lose one
+  local ok = S.HealAssistToggleRank("HW", 5)
+  fire("PLAYER_REGEN_ENABLED")
+  check(ok and c.spells.HW.off[5] == true, "r47: rank 5 switched off")
+  check(kb.__attr.spell1 == 913, "r47: max / fallback skips the switched-off rank (R4 = 913), got " .. tostring(kb.__attr.spell1))
+  check(kb.__attr["shift-spell1"] == 913, "r47: a Max click skips it too: " .. tostring(kb.__attr["shift-spell1"]))
+  check(zonesShown(kb) == before - 1, "r47: its click area is gone (" .. zonesShown(kb) .. ")")
+  local hitR5
+  for _, z in ipairs(kb.haZones) do if z.__shown and z.__attr.spell1 == 939 then hitR5 = true end end
+  check(not hitR5, "r47: no zone casts the switched-off rank")
+  -- a set "Rank 5" click falls to the next rank down that's on
+  c.binds["ctrl|2"] = { kind = "rank", key = "HW", rank = 5 }; fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr["ctrl-spell2"] == 913, "r47: set Rank 5 -> R4 while 5 is off: " .. tostring(kb.__attr["ctrl-spell2"]))
+  c.binds["ctrl|2"] = { kind = "menu" }
+  -- only 1 and 3 on (as in "only use 3, 5 and 8")
+  S.HealAssistToggleRank("HW", 2); S.HealAssistToggleRank("HW", 4)
+  local list = table.concat(S.HealAssistRanksForTest and S.HealAssistRanksForTest("HW") or {}, ",")
+  check(list == "1,3", "r47: ranks in use 1,3: " .. list)
+  -- the last rank in use can't be switched off
+  S.HealAssistToggleRank("HW", 1)
+  local ok2, why = S.HealAssistToggleRank("HW", 3)
+  check(not ok2 and why == "last" and not c.spells.HW.off[3], "r47: the last rank stays on")
+  inCombat = true
+  local ok3, why3 = S.HealAssistToggleRank("HW", 2)
+  check(not ok3 and why3 == "combat", "r47: no rank switching in combat")
+  inCombat = false
+  check(not S.HealAssistToggleRank("HW", 9), "r47: an unknown rank can't be switched")
+  -- Ranks tab chips
+  win.tabs:Select(2)
+  local rp = win.pages[2]
+  rp.key = "HW"; rp:Refresh()
+  check(rp.chips and rp.chips[3].isOff == false and rp.chips[5].isOff == true and rp.chips[5].__shown, "r47: Ranks tab shows which ranks are on")
+  rp.chips[5].__scripts.OnClick(rp.chips[5])
+  check(not c.spells.HW.off[5] and rp.chips[5].isOff == false, "r47: clicking a chip switches the rank back on")
+  -- a spell whose top known rank is past its built-in id list (custom spells have none): switching
+  -- that rank off must keep its chip, so it can be switched back on
+  local SP = S.HEALASSIST_SPELLS.HW
+  local savedIds = SP.ids
+  SP.ids = {}
+  for i2 = 1, 5 do SP.ids[i2] = savedIds[i2] end
+  c.spells.HW.off = nil; S.HealAssistToggleRank("HW", 5); S.HealAssistToggleRank("HW", 5)
+  -- the spellbook knows ranks 1-5, the built-in list only 1-3
+  local savedBook = C_SpellBook
+  C_SpellBook = { GetNumSpellBookSkillLines = function() return 1 end,
+    GetSpellBookSkillLineInfo = function() return { itemIndexOffset = 0, numSpellBookItems = 5 } end,
+    GetSpellBookItemInfo = function(j) return { spellID = savedIds[j], name = "Healing Wave" } end,
+    GetSpellBookItemName = function(j) return "Healing Wave", "Rank " .. j end }
+  SP.ids = { savedIds[1], savedIds[2], savedIds[3] }
+  c.spells.HW.off = { [4] = true }; S.HealAssistToggleRank("HW", 4)      -- rebuilds the rank cache
+  local ok5 = S.HealAssistToggleRank("HW", 5)
+  check(ok5, "r47: rank 5 (from the spellbook only) switched off")
+  rp:Refresh()
+  check(rp.chips[5].__shown and rp.chips[5].isOff == true, "r47: a switched-off top rank keeps its chip (past the built-in ranks)")
+  rp.chips[5].__scripts.OnClick(rp.chips[5])
+  check(not (c.spells.HW.off or {})[5], "r47: ...and can be switched back on")
+  SP.ids = savedIds; C_SpellBook = savedBook
+  c.spells.HW.off = { [1] = true }; S.HealAssistToggleRank("HW", 1)
+
+  fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr.spell1 == 939, "r47: all ranks back -> top rank again")
+  -- no Group heal tab any more
+  local tabs = 0; for _ in ipairs(win.pages) do tabs = tabs + 1 end
+  check(tabs == 5, "r47: 5 tabs (Group heal tab gone): " .. tabs)
+  -- settings search
+  local hits = S.HealAssistSearch("role icon")
+  check(#hits >= 1 and hits[1].tab == 3, "r47: search finds role icons on the Frames tab (" .. tostring(hits[1] and hits[1].text) .. ")")
+  S.HealAssistSearchGo(hits[1])
+  check(win.tabs.current == 3 and win.pages[3]:IsShown() and not win.pages[1]:IsShown(), "r47: picking a hit opens its tab")
+  local h2 = S.HealAssistSearch("cast ranks")
+  check(#h2 >= 1 and h2[1].tab == 1, "r47: search finds 'Cast ranks by' on the Clicks tab")
+  check(#S.HealAssistSearch("zzqq") == 0 and #S.HealAssistSearch("r") == 0, "r47: no hits for nonsense or a single letter")
+  local h3 = S.HealAssistSearch("magnifier")
+  check(#h3 >= 1 and h3[1].tab == 5, "r47: search reaches the Raid tab's scroll area")
+  local h4 = S.HealAssistSearch("ROLE ICON")
+  check(#h4 == #hits, "r47: search ignores letter case")
+  check(win.search and win.searchList, "r47: search box at the top of the window")
+  win.search:SetText("debuff"); if win.search.__scripts.OnTextChanged then win.search.__scripts.OnTextChanged(win.search, true) end
+  check(win.searchList.__shown and win.searchList.rows[1] and win.searchList.rows[1].hit, "r47: typing lists hits")
+  win.searchList.rows[1].__scripts.OnClick(win.searchList.rows[1])
+  check(not win.searchList.__shown, "r47: picking from the list closes it")
+  win.search:SetText("magnifier"); win.search.enter(win.search, "magnifier")
+  check(win.tabs.current == 5, "r47: Enter jumps to the first hit")
+  local many = S.HealAssistSearch("on")
+  check(#many <= 12, "r47: at most 12 hits listed (" .. #many .. ")")
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

@@ -1,16 +1,17 @@
 # HealAssist
 
-HealBot-style healing frames for **World of Warcraft: Forever**, with click casting and **rank gauging**: the rank you cast follows how much health the person is missing.
+HealBot-style healing frames for **World of Warcraft: Forever**, with click casting and **rank click areas**: the health bar is cut into one area per rank, and clicking where the green bar ends casts that area's rank - also in combat.
 
 HealAssist is also built into [Command Center](https://github.com/foreverfraddons/CommandCenter) as a tool. This repo is the standalone addon. Both run the **same `HealAssist.lua`**.
 
 ## Features
 - One frame per group member (party and raid), plus an optional frame for yourself. Health text stays live in combat.
-- **Click casting:** every mouse button with Shift, Ctrl or Alt can be bound, except Alt + left click, which always targets the person. A click can cast a smart heal, a fixed rank, the max rank, an auto group heal, target the person or open their menu.
-- **Rank gauging:** each spell has steps, set by dragging pins on a bar. For example, missing 5% casts Rank 1, 10% Rank 2 and 15% Rank 3.
-- **Rank zones:** the health bar is split into click areas, and each area casts the rank for the health shown there. This works in combat. WoW Forever hides exact health from addons, so a single click can't pick the rank on its own.
-- **Rank ladder:** Shift and Ctrl + left click are set to two ranks, and plain left click casts your top rank in combat. Letter badges on raid frames show which click fits the health you see.
-- **Group heals:** Chain Heal and Prayer of Healing are used when the people around the target are hurt too.
+- **Click casting:** every mouse button with Shift, Ctrl or Alt can be bound, except Alt + left click, which always targets the person. A click can cast the rank by where you click on the bar, a fixed rank, the max rank, target the person or open their menu.
+- **Rank click areas:** each spell has steps, set by dragging pins on a bar; they decide where each rank's click area starts. Single ranks can be switched off (for example only use 3, 5 and 8).
+- **Settings search:** a search box at the top of the settings window jumps to any setting.
+- **Rank zones:** the health bar is split into click areas, and each area casts its rank. This works in combat. WoW Forever hides health from addons, so nothing guesses the rank from health - the rank comes from where you click.
+- **Rank ladder:** Shift and Ctrl + left click are set to two ranks, and plain left click casts the rank by where you click on the bar. Letter badges on raid frames show which click fits the health you see.
+- **Group heals:** Chain Heal, Prayer of Healing and Wild Growth can go on any click.
 - **Cure buttons:** there is one button per cure your class knows, stacked beside each bar.
 - **Debuff colours:** the bar takes the debuff's colour, the type is written on it, and the cure button that fits lights up. The game draws these through its aura containers, so they work in combat.
 - **Custom spells:** you can add spells, so any class can use HealAssist.

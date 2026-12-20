@@ -1,26 +1,21 @@
--- HealAssist: HealBot-style healing frames with click casting and rank gauging.
+-- HealAssist: HealBot-style healing frames with click casting and rank click areas.
 --   * one frame per group member (party and raid), click a frame to heal that person
---   * every mouse button + Shift / Ctrl / Alt can be bound: a smart heal, a fixed
---     rank, the max rank, target, or the unit menu (Alt + left click always targets)
---   * rank gauging: a smart click picks the spell rank from how much health the
---     person is missing (e.g. 5% -> Rank 1, 10% -> Rank 2, 15% -> Rank 3 ...), with
---     your own steps per spell
---   * group heals (Chain Heal, Prayer of Healing): when the people around the target
---     are all hurt, the "auto" click switches to the group heal and gauges its rank
---     from the whole cluster (e.g. all missing 10% -> Rank 2, 20% -> Rank 3)
--- What the game allows: an addon may only change what a click casts OUT of combat,
--- and in combat WoW Forever hides exact health from addons. So the smart rank is kept
--- up to date out of combat; when a fight starts smart clicks switch to your "in combat"
--- choice (max rank by default), and the frames show the gauged rank as marks on the
--- health bar (and a rank badge where the game supports it) so you can press the
--- matching rank binding.
+--   * every mouse button + Shift / Ctrl / Alt can be bound: "rank by where you click",
+--     a fixed rank, the max rank, target, or the unit menu (Alt + left click always targets)
+--   * rank by where you click: the health bar is cut into one click area per rank (your
+--     own steps per spell, Ranks tab); clicking where the green bar ends casts that
+--     area's rank - also in combat. Ranks can be switched off (only use 3, 5 and 8 ...).
+-- What the game allows: an addon may only change what a click casts OUT of combat, and
+-- WoW Forever hides health from addon code. r47 removed every health-based rank guess
+-- (the old smart / auto heals, the group-heal switch, the live rank): the rank always
+-- comes from where you click; a click outside the bar areas casts your chosen fallback.
 -- The same file runs in two homes: inside Command Center (CommandCenter\HealAssist.lua)
 -- and as the standalone HealAssist addon (HealAssist\HealAssist.lua, with Host.lua and UI.lua
 -- giving it what Command Center normally provides). When both are installed the
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 46
+local REV = 47
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -160,7 +155,10 @@ local function scanBook()
 end
 
 -- ranks you know: rankCache[key] = { name, byRank = { [r] = id }, list = { r... sorted }, max }
+-- r47: list / max leave out the ranks switched off on the Ranks tab (all = every known rank);
+-- byRank keeps them all (the cast check still knows their spell IDs)
 local rankCache
+local rankOff = function() return nil end        -- set once the settings exist (below spellCfg)
 local function buildRanks()
   rankCache = {}
   S.HealAssistHotDirty = true            -- the heal-over-time spell list follows the ranks
@@ -180,7 +178,13 @@ local function buildRanks()
     local list = {}
     for r in pairs(by) do list[#list + 1] = r end
     table.sort(list)
-    rankCache[key] = { name = name, byRank = by, list = list, max = list[#list], unranked = unranked,
+    local all, off = list, rankOff(key)
+    if off then
+      local use = {}
+      for _, r in ipairs(all) do if not off[r] then use[#use + 1] = r end end
+      if #use > 0 then list = use end           -- every rank off: ignore the switches (never "not learned")
+    end
+    rankCache[key] = { name = name, byRank = by, list = list, all = all, max = list[#list], unranked = unranked,
       icon = spellIcon(by[list[#list] or 0] or sp.ids[1] or sp.baseID) }
   end
 end
@@ -190,7 +194,11 @@ local function ranks(key)
 end
 local function knownKey(key) local R = ranks(key); return R and R.max ~= nil end
 local function sname(key) local R = ranks(key); return (R and R.name) or (SPELLS[key] and SPELLS[key].name) or tostring(key) end
-local function topRank(key) local R = ranks(key); local n = SPELLS[key] and #SPELLS[key].ids or 0; return max(n, (R and R.max) or 0) end
+local function topRank(key)        -- highest rank there is (switched-off ranks count: their chip / pin must stay)
+  local R = ranks(key); local n = SPELLS[key] and #SPELLS[key].ids or 0
+  local all = R and R.all
+  return max(n, (all and all[#all]) or (R and R.max) or 0)
+end
 
 ---------------------------------------------------------------------------
 -- Settings
@@ -217,10 +225,10 @@ local function defaultBinds(cls)
   local function first(list) for _, k in ipairs(list) do if knownKey(k) then return k end end return list[1] end
   local b = {}
   if cls == "SHAMAN" then
-    b["|1"] = { kind = "auto", key = "HW" }; b["|2"] = { kind = "smart", key = "LHW" }
+    b["|1"] = { kind = "smart", key = "HW" }; b["|2"] = { kind = "smart", key = "LHW" }
     b["shift|1"] = { kind = "max", key = "HW" }; b["shift|2"] = { kind = "smart", key = "CH" }
   elseif cls == "PRIEST" then
-    b["|1"] = { kind = "auto", key = first({ "GH", "HEAL", "LH" }) }; b["|2"] = { kind = "smart", key = first({ "FH", "LH" }) }
+    b["|1"] = { kind = "smart", key = first({ "GH", "HEAL", "LH" }) }; b["|2"] = { kind = "smart", key = first({ "FH", "LH" }) }
     b["shift|1"] = { kind = "smart", key = "RENEW" }; b["shift|2"] = { kind = "smart", key = "POH" }
   elseif cls == "DRUID" then
     b["|1"] = { kind = "smart", key = "HT" }; b["|2"] = { kind = "smart", key = "RG" }; b["shift|1"] = { kind = "smart", key = "REJ" }
@@ -300,7 +308,14 @@ local function CL()
   gr.range = tonumber(gr.range) or 12.5
   c.combat = c.combat or "max"
   c.custom = type(c.custom) == "table" and c.custom or {}
-  if c.live == nil then c.live = true end
+  -- r47: no more health-based rank guessing (user: smart / auto heal don't work in combat).
+  -- Auto clicks become "rank by where you click" (smart); "the rank gauged before the fight" -> max.
+  if not c.noGuessV1 then
+    c.noGuessV1 = true
+    for _, x in pairs(c.binds) do if type(x) == "table" and x.kind == "auto" then x.kind = "smart" end end
+  end
+  if c.combat ~= "max" and c.combat ~= "mid" and c.combat ~= "low" then c.combat = "max" end
+  c.live = false
   return c
 end
 -- per spell: th[rank] = "heal with this rank when missing at least th %", below = "low" / "skip"
@@ -317,6 +332,34 @@ local function spellCfg(key)
   return s
 end
 local function th(key, r) local v = tonumber(spellCfg(key).th[r]); if v then return v end return defaultTh(key, r) end
+-- the ranks switched off for a spell (read straight from the saved settings: the rank cache is
+-- built from inside CL(), so it must not call CL() itself)
+rankOff = function(key)
+  local h = store()
+  local c = h and type(h.classes) == "table" and h.classes[myClass()]
+  local sp = type(c) == "table" and type(c.spells) == "table" and c.spells[key]
+  local off = type(sp) == "table" and sp.off
+  return type(off) == "table" and next(off) ~= nil and off or nil
+end
+-- switch one rank on / off; refuses to switch off the last rank in use. Returns ok, why
+local refreshRanks
+function S.HealAssistToggleRank(key, r)
+  local R = key and ranks(key)
+  if not R or not R.byRank[r] then return false, "not learned" end
+  if combat() then return false, "combat" end
+  local cfg = spellCfg(key)
+  cfg.off = type(cfg.off) == "table" and cfg.off or {}
+  if not cfg.off[r] then
+    local left = 0
+    for _, x in ipairs(R.all or R.list) do if x ~= r and not cfg.off[x] then left = left + 1 end end
+    if left == 0 then return false, "last" end
+    cfg.off[r] = true
+  else
+    cfg.off[r] = nil
+  end
+  if refreshRanks then refreshRanks() else rankCache = nil end
+  return true
+end
 
 ---------------------------------------------------------------------------
 -- Gauging
@@ -396,45 +439,6 @@ local function subgroupOf(u)
   end
   return 1
 end
--- cluster around unit u for a group heal: ok (enough hurt), value (missing % used for the rank), count, usedPositions
-local function cluster(u, gkey)
-  local sp, gr = SPELLS[gkey], CL().group
-  local m0 = missingPct(u)
-  if not m0 then return false, 0, 0 end
-  local others, usedPos = {}, false
-  local myGrp = sp.group == "party" and subgroupOf("player") or nil
-  for _, ru in ipairs(roster()) do
-    if not same(ru, u) then
-      local close, p
-      if sp.group == "party" then close = (not myGrp or subgroupOf(ru) == myGrp) and inMyRange(ru)
-      else close, p = near(u, ru, gr.range); usedPos = usedPos or p end
-      if close then local m = missingPct(ru); if m then others[#others + 1] = m end end
-    end
-  end
-  table.sort(others, function(a, b) return a > b end)
-  local hurt = 0
-  for _, m in ipairs(others) do if m >= gr.minMiss then hurt = hurt + 1 end end
-  local ok = hurt >= gr.minOthers and m0 >= gr.minMiss
-  -- the people the heal lands on: target + the most hurt others
-  local take = { m0 }
-  for i = 1, min(#others, (sp.jumps or 3) - 1) do take[#take + 1] = others[i] end
-  local v
-  if gr.rule == "avg" then
-    local sum = 0
-    for _, m in ipairs(take) do sum = sum + m end
-    v = sum / #take
-  else
-    v = m0
-    for _, m in ipairs(take) do v = min(v, m) end
-  end
-  return ok, v, #take, usedPos
-end
-S.HealAssistCluster = cluster
-
-local function groupKey()
-  for _, k in ipairs(classKeys()) do if SPELLS[k].group and knownKey(k) then return k end end
-end
-
 -- what a binding casts on unit u right now.
 -- returns type, spell, label, badge ("R3" / "CH2"), key, rank
 local function castValue(key, r)
@@ -467,53 +471,31 @@ local function resolve(b, u, forCombat)
     local want = tonumber(b.rank) or 1
     for _, x in ipairs(R.list) do if x <= want then r = x end end
     r = r or R.list[1]
-  else  -- smart / auto
-    if forCombat then
-      local cm = CL().combat
-      if cm == "keep" then return nil end
-      if cm == "mid" then r = R.list[ceil(#R.list / 2)] elseif cm == "low" then r = R.list[1] else r = R.max end
-    else
-      if b.kind == "auto" and CL().group.on then
-        local g = groupKey()
-        if g and g ~= key then
-          local ok, v = cluster(u, g)
-          if ok then
-            local gr = pickRank(g, v)
-            if gr then key, R, r = g, ranks(g), gr end
-          end
-        end
-      end
-      if not r then
-        if SPELLS[key].group then
-          local _, v = cluster(u, key)
-          r = pickRank(key, v or 0)
-        else
-          local m = missingPct(u)
-          if m == nil then r = R.max else r = pickRank(key, m) end
-        end
-      end
-      if not r then return "none", nil, sname(key) .. " |cff777777(not hurt enough)|r", nil, key end
-    end
+  else  -- smart = rank by where you click: the frame itself (a click outside the bar areas,
+        -- or with the areas off) casts the fallback rank; the rank zones cast their own ranks
+    local cm = CL().combat
+    if cm == "mid" then r = R.list[ceil(#R.list / 2)] elseif cm == "low" then r = R.list[1] else r = R.max end
   end
   local short = SPELLS[key].group and (key == "CH" and "CH" or "G") or "R"
   badge = short .. r
   return "spell", castValue(key, r), rankLabel(key, r), badge, key, r
 end
 S.HealAssistResolve = resolve
+function S.HealAssistRanksForTest(key) local R = ranks(key); return R and R.list or {} end
 
 -- the binding whose spell the frame marks show (left click, else the first spell binding)
 local function primaryKey()
   local binds = CL().binds
   local b = binds["|1"]
-  if type(b) == "table" and b.key and (b.kind == "smart" or b.kind == "auto") and knownKey(b.key) then return b.key end
+  if type(b) == "table" and b.key and b.kind == "smart" and knownKey(b.key) then return b.key end
   for _, mod in ipairs(MODS) do for btn = 1, 5 do
     local x = binds[bindKey(mod, btn)]
-    if type(x) == "table" and x.key and (x.kind == "smart" or x.kind == "auto") and knownKey(x.key) then return x.key end
+    if type(x) == "table" and x.key and x.kind == "smart" and knownKey(x.key) then return x.key end
   end end
 end
 -- the click that casts exactly this rank of this spell (for the combat badge)
 -- in combat: the click that casts the best rank for r (the highest bound rank not above r,
--- else the lowest bound one). Smart / auto clicks count with their combat fallback rank.
+-- else the lowest bound one). "By where you click" clicks count with their fallback rank.
 -- returns combo text ("Shift-L"), the rank that click casts
 local function comboFor(key, r)
   local R = ranks(key)
@@ -529,7 +511,7 @@ local function comboFor(key, r)
         for _, k in ipairs(R.list) do if k <= (tonumber(x.rank) or 1) then c = k end end
         c = c or R.list[1]
       elseif x.kind == "max" then c = R.max
-      elseif (x.kind == "smart" or x.kind == "auto") and cm ~= "keep" then
+      elseif x.kind == "smart" then
         c = (cm == "mid" and R.list[ceil(#R.list / 2)]) or (cm == "low" and R.list[1]) or R.max
       end
       if c then
@@ -812,7 +794,7 @@ local RDEF = { when = "raid", w = 72, h = 34, perCol = 5, spacing = 2, names = 6
   tiers = true, keys = false, mag = false, badges = false, magScale = 1.3, magSide = "RIGHT",
   hotPos = "TOPRIGHT", hotSize = 10 }
 local KEYDEF = { { key = "1", spell = "main", rank = "tier1" }, { key = "2", spell = "main", rank = "tier2" },
-  { key = "3", spell = "main", rank = "tier3" }, { key = "4", spell = "main", rank = "top" }, { key = "5", spell = "group", rank = "smart" } }
+  { key = "3", spell = "main", rank = "tier3" }, { key = "4", spell = "main", rank = "top" }, { key = "5", spell = "group", rank = "top" } }
 local GROUPKEY = { SHAMAN = "CH", PRIEST = "POH" }
 RAID.TIERNAME = { "Light", "Medium", "Heavy" }
 function RAID.cfg()
@@ -825,6 +807,7 @@ function RAID.cfg()
     for i, d in ipairs(KEYDEF) do r.keyList[i] = { key = d.key, spell = d.spell, rank = d.rank } end
   end
   if type(r.tier) ~= "table" then r.tier = {} end
+  for _, row in ipairs(r.keyList) do if type(row) == "table" and row.rank == "smart" then row.rank = "top" end end   -- r47: no health guess
   return r
 end
 -- is raid mode on? forTest: test mode with a raid-sized made-up group previews it
@@ -865,7 +848,7 @@ function RAID.tierRanks(key)
 end
 function RAID.groupKey() local k = GROUPKEY[myClass()]; return k and SPELLS[k] and k or nil end
 -- a hover-key row { key, spell = "main" | "group" | <spell key> | "cure:<name>" | "target" | "none",
--- rank = "smart" | "top" | "tier1..3" | number } -> a normal click binding
+-- rank = "top" | "tier1..3" | number } -> a normal click binding (an old "smart" = top)
 function RAID.keyBind(row)
   if type(row) ~= "table" then return nil end
   local sp = row.spell
@@ -876,8 +859,7 @@ function RAID.keyBind(row)
   if sp == "main" then key = primaryKey() elseif sp == "group" then key = RAID.groupKey() end
   if not key or not SPELLS[key] then return { kind = "none" } end
   local rk = row.rank
-  if rk == "smart" then return { kind = "smart", key = key } end
-  if rk == "top" then return { kind = "max", key = key } end
+  if rk == "top" or rk == "smart" then return { kind = "max", key = key } end
   local tn = type(rk) == "string" and tonumber(rk:match("^tier(%d)$"))
   if tn then
     local tr = RAID.tierRanks(key)
@@ -923,10 +905,8 @@ function RAID.keyAttrs(b, u, forCombat)
     if kname and u then
       local typ, spell = resolve(kb, u, forCombat)
       if typ ~= nil then setAttr(b, "type-hakey" .. i, typ); setAttr(b, "spell-hakey" .. i, spell) end
-      if S.HealAssistLiveAttrs then S.HealAssistLiveAttrs(b, "", "-hakey" .. i, kb) end   -- smart keys: live rank
-    elseif S.HealAssistLiveAttrs then
-      S.HealAssistLiveAttrs(b, "", "-hakey" .. i, nil)
     end
+    if S.HealAssistLiveAttrs then S.HealAssistLiveAttrs(b, "", "-hakey" .. i, nil) end   -- r47: no live rank
   end
 end
 -- secure snippets on every frame, zone and the magnifier (run as secure code, also in combat)
@@ -1236,20 +1216,6 @@ local function updateClicks(b, forCombat)
       local bind = binds[bk]
       local typ, spell, label, badge = "none", nil, nil, nil
       if u then typ, spell, label, badge = resolve(bind, u, forCombat) end
-      -- health hidden: let the game pick the spell ID from the health (single-target spells)
-      if blind and not forCombat and hc.attrOK ~= false and typ == "spell" and type(bind) == "table"
-        and (bind.kind == "smart" or bind.kind == "auto") and bind.key and not SPELLS[bind.key].group then
-        local v = hcValue(u, bind.key, "id")
-        if v ~= nil then
-          setAttr(b, pre .. "type" .. btn, "spell")
-          if pcall(b.SetAttribute, b, pre .. "spell" .. btn, v) and isSecret(b:GetAttribute(pre .. "spell" .. btn)) then
-            typ = nil
-            b.haLabel[bk] = sname(bind.key) .. " |cffaaaaaa(rank picked by the game from health)|r"
-          else
-            hc.attrOK = false   -- the game won't keep a hidden value in a click (seen in game 2026-11-20)
-          end
-        end
-      end
       if typ ~= nil then   -- nil = keep what's there (in combat: "keep the last rank")
         setAttr(b, pre .. "type" .. btn, typ)
         setAttr(b, pre .. "spell" .. btn, spell)
@@ -1270,7 +1236,7 @@ end
 
 ---------------------------------------------------------------------------
 -- Rank zones: invisible click areas along the health bar, one per rank of your main
--- smart heal. The bar fills left to right with health, so the spot where the bar ends
+-- "rank by where you click" heal. The bar fills left to right with health, so the spot where the bar ends
 -- lies in the zone of the rank that health needs: click there and that rank is cast.
 -- Each zone's spells are fixed (set out of combat), so this works in combat too - no
 -- health reading needed. Every other click (right click, Shift / Ctrl / Alt, target,
@@ -1388,7 +1354,7 @@ function S.HealAssistZones(b)
         local bind = binds[bindKey(mod, btn)]
         local typ, spell = b:GetAttribute(pre .. "type" .. btn), b:GetAttribute(pre .. "spell" .. btn)
         if isSecret(spell) then spell = nil end
-        if type(bind) == "table" and (bind.kind == "smart" or bind.kind == "auto") and bind.key and knownKey(bind.key) then
+        if type(bind) == "table" and bind.kind == "smart" and bind.key and knownKey(bind.key) then
           local r
           if bind.key == key then r = zd.r
           elseif zd.r then r = pickRank(bind.key, miss) end
@@ -1412,6 +1378,7 @@ end
 -- So each frame gets an invisible "probe" StatusBar fed the health, and a protected frame
 -- anchored to the fill's right edge. On every click the secure snippet measures
 -- probe width / full width = health fraction, picks the rank from the steps (written
+-- r47: switched off for good (it measured health = guessing); kept dormant (ha-live false).
 -- into attributes out of combat) and sets the spell for this very click. Auto clicks
 -- measure every frame the same way for the group heal (no positions in combat: anyone
 -- in the group counts as "near"). If the game refuses any of it, the click just casts
@@ -1523,16 +1490,12 @@ end
 function S.HealAssistLiveAttrs(b, mod, btn, bind)
   if combat() or not secure or not b.probe then return end
   local sfx = (mod ~= "" and (mod .. "-") or "") .. btn
-  local kind
-  if type(bind) == "table" and bind.key and knownKey(bind.key) then
-    if bind.kind == "smart" then kind = SPELLS[bind.key].group and "g" or "s"
-    elseif bind.kind == "auto" then kind = SPELLS[bind.key].group and "g" or "a" end
-  end
+  local kind = nil          -- r47: the live rank (measuring health on the click) is gone
   setAttr(b, "ha-k-" .. sfx, kind)
   if not kind then return end
   local single = (kind ~= "g") and liveList(bind.key) or {}
   writeList(b, "", sfx, single, spellCfg(bind.key).below == "skip")
-  local g = (kind == "g") and bind.key or ((kind == "a" and CL().group.on) and groupKey() or nil)
+  local g = (kind == "g") and bind.key or nil
   local glist = g and liveList(g) or {}
   writeList(b, "g", sfx, glist, false)
   setAttr(b, "ha-gj-" .. sfx, g and ((SPELLS[g].jumps or 3) - 1) or nil)
@@ -1540,7 +1503,7 @@ end
 local function liveHandlerAttrs()
   if not secure or combat() then return end
   local c = CL()
-  secure:SetAttribute("ha-live", (c.live and not S.HealAssistLiveBroken) and true or false)
+  secure:SetAttribute("ha-live", false)     -- r47: live rank removed (health guessing)
   secure:SetAttribute("ha-gothers", c.group.minOthers)
   secure:SetAttribute("ha-gmin", c.group.minMiss / 100)
   secure:SetAttribute("ha-grule", c.group.rule)
@@ -1595,7 +1558,7 @@ local function makeProbe(b, i)
   if not ok then
     S.HealAssistLiveBroken = tostring(err)
     b.probe, b.full = nil, nil
-    S:Print("HealAssist: the game refused the live rank parts, so live rank in combat is off (" .. tostring(err):gsub("^.-:%d+: ", "") .. "). Everything else works.")
+    if S.HealAssistDebug then S:Print("HealAssist: health probe refused (" .. tostring(err):gsub("^.-:%d+: ", "") .. ").") end   -- r47: nothing uses it for casting any more
   end
 end
 
@@ -2567,37 +2530,14 @@ S.HealAssistFakeData = function(i) return fakeData(i) end
 -- what a left click would cast on fake i (same rules as the real frames)
 local function fakeResolve(i)
   local b = CL().binds["|1"]
-  if type(b) ~= "table" or not b.key or not (b.kind == "smart" or b.kind == "auto" or b.kind == "max" or b.kind == "rank") then return nil end
+  if type(b) ~= "table" or not b.key or not (b.kind == "smart" or b.kind == "max" or b.kind == "rank") then return nil end
   local key = b.key
   local R = ranks(key)
   if not R or not R.max then return nil end
   if b.kind == "max" then return key, R.max end
   if b.kind == "rank" then local r; for _, x in ipairs(R.list) do if x <= (tonumber(b.rank) or 1) then r = x end end return key, r or R.list[1] end
-  local d = fakeData(i)
-  local m0 = fakeMiss(d)
-  local function clusterValue(g)
-    local gr, sp = CL().group, SPELLS[g]
-    local others = {}
-    for j = 1, test.size do if j ~= i then others[#others + 1] = fakeMiss(fakeData(j)) end end
-    table.sort(others, function(a, c) return a > c end)
-    local hurt = 0
-    for _, m in ipairs(others) do if m >= gr.minMiss then hurt = hurt + 1 end end
-    local take = { m0 }
-    for k = 1, min(#others, (sp.jumps or 3) - 1) do take[#take + 1] = others[k] end
-    local v, sum = m0, 0
-    for _, m in ipairs(take) do v = min(v, m); sum = sum + m end
-    if gr.rule == "avg" then v = sum / #take end
-    return hurt >= gr.minOthers and m0 >= gr.minMiss, v
-  end
-  if b.kind == "auto" and CL().group.on then
-    local g = groupKey()
-    if g and g ~= key then
-      local ok, v = clusterValue(g)
-      if ok then local r = pickRank(g, v); if r then return g, r end end
-    end
-  end
-  if SPELLS[key].group then local _, v = clusterValue(key); return key, pickRank(key, v) end
-  return key, pickRank(key, m0)
+  local cm = CL().combat     -- by where you click: the fallback rank (test frames have no click areas)
+  return key, (cm == "mid" and R.list[ceil(#R.list / 2)]) or (cm == "low" and R.list[1]) or R.max
 end
 local function badgeFor(key, r)
   if not key or not r then return nil end
@@ -2864,11 +2804,7 @@ function S.HealAssistTooltip(b)
     if type(bd) == "table" and bd.kind and bd.kind ~= "none" then
       local label = b.haLabel[bk] or "?"
       local extra = ""
-      if combat() and (bd.kind == "smart" or bd.kind == "auto") then
-        local cm = CL().combat
-        if CL().live then extra = " |cff55ff55(rank picked on click)|r"
-        else extra = " |cffff9933(" .. (cm == "keep" and "last rank" or cm == "mid" and "middle rank" or cm == "low" and "rank 1" or "max rank") .. " in combat)|r" end
-      end
+      if bd.kind == "smart" and b.haZones and b.haZones[1] and b.haZones[1]:IsShown() then extra = " |cffaaaaaa(on the bar: by where you click)|r" end
       GameTooltip:AddDoubleLine(bindLabel(mod, btn), label .. extra, 0.9, 0.8, 0.5, 1, 1, 1)
     end
   end end
@@ -2957,7 +2893,7 @@ function S.HealAssistNoteClick(b, button)
       if hc.misses >= 2 and hc.attrOK ~= true then
         hc.attrOK = false
         if not combat() then for _, x in ipairs(kids) do updateClicks(x) end end
-        S:Print("HealAssist: the game won't cast from a rank it picked itself - back to the old rules (smart clicks cast your top rank while health is hidden).")
+        S:Print("HealAssist: the game won't cast from a rank it picked itself - clicks cast their set ranks.")
       end
     end) end
     return
@@ -3014,8 +2950,9 @@ function S.HealAssistLastCast() return lastCast end
 ---------------------------------------------------------------------------
 -- Events
 ---------------------------------------------------------------------------
-local function refreshRanks()
+refreshRanks = function()
   rankCache = nil
+  wipe(rwCache); rwAt = nil          -- rank windows follow the ranks in use at once (not next frame)
   dispelCache = nil
   if header and not combat() then applyLayout() end
   curveState.sig = nil
@@ -3023,7 +2960,7 @@ local function refreshRanks()
   if S.RefreshHealAssist then S:RefreshHealAssist() end
 end
 S:On("PLAYER_REGEN_DISABLED", function()
-  -- the last moment we may still change clicks: smart clicks switch to the combat rank
+  -- the last moment we may still change clicks (they keep what they cast; nothing depends on health)
   if not header then return end
   if test.on then S.HealAssistTest(false); S:Print("HealAssist: test mode ended (combat).") end
   for _, b in ipairs(kids) do pcall(updateClicks, b, true) end
@@ -3094,8 +3031,8 @@ S:Listen("LOGIN", function()
 end)
 
 -- In-combat rank ladder: Shift / Ctrl + left click get two ranks spread over what you know
--- (Alt + left click is reserved for targeting since r45); left click stays smart (exact rank
--- out of combat, your fallback rank in combat - the top rank by default).
+-- (Alt + left click is reserved for targeting since r45); left click = rank by where you click
+-- (the bar's rank areas; outside them your fallback rank - the top rank by default).
 -- The badge then shows which click to press for the health you see.
 function S.HealAssistLadder(key)
   key = key or primaryKey()
@@ -3111,7 +3048,7 @@ function S.HealAssistLadder(key)
   if not combat() then for _, x in ipairs(kids) do x.haMarkSig = nil; x.haZonePre = nil; updateClicks(x) end end
   local c = CL().combat
   local fb = (c == "mid" and R.list[ceil(n / 2)]) or (c == "low" and R.list[1]) or R.max
-  S:Print(string.format("HealAssist rank ladder for %s: Shift-Left = Rank %d, Ctrl-Left = Rank %d, Left = exact rank out of combat / Rank %d in combat (Alt-Left stays Target). The rank marks on the bar show where each step starts (raid frames: letter badges, Raid tab).",
+  S:Print(string.format("HealAssist rank ladder for %s: Shift-Left = Rank %d, Ctrl-Left = Rank %d, Left = rank by where you click on the bar, Rank %d elsewhere (Alt-Left stays Target). The rank marks on the bar show where each step starts (raid frames: letter badges, Raid tab).",
     sname(key), at(1 / 3), at(2 / 3), fb))
   if S.RefreshHealAssist then S:RefreshHealAssist() end
 end
@@ -3231,7 +3168,7 @@ end
 function S:ShowHealAssistSpells()
   if not cwin then
     cwin = UI:Window("CC_HealAssistSpells", "HealAssist - your spells", 420, 430)
-    local hint = UI:Text(cwin, "|cffaaaaaaAdd any spell to use it in click bindings (any class: Holy Light, Flash Heal, Rejuvenation, Cleanse...). Type its name or spell ID, or drag it here from your spellbook. Its ranks come from your spellbook; smart clicks and rank zones use its steps on the Ranks tab.|r", "small")
+    local hint = UI:Text(cwin, "|cffaaaaaaAdd any spell to use it in click bindings (any class: Holy Light, Flash Heal, Rejuvenation, Cleanse...). Type its name or spell ID, or drag it here from your spellbook. Its ranks come from your spellbook; \"rank by where you click\" uses its steps on the Ranks tab.|r", "small")
     hint:SetPoint("TOPLEFT", 16, -40); hint:SetWidth(388); hint:SetJustifyH("LEFT")
     local function add(id)
       local ok, why = S.HealAssistAddSpell(id)
@@ -3272,8 +3209,7 @@ local win, panes = nil, {}
 local W, H = 600, 680
 local KINDS = {
   { value = "none", text = "Nothing" },
-  { value = "auto", text = "Auto heal (group heal when needed)" },
-  { value = "smart", text = "Smart heal (rank by health)" },
+  { value = "smart", text = "Rank by where you click" },
   { value = "max", text = "Max rank" },
   { value = "rank", text = "A set rank" },
   { value = "target", text = "Target" },
@@ -3285,7 +3221,7 @@ local function kindOptions()
   local mode, hasCure = classMode(), S.HEALASSIST_DISPELS and S.HEALASSIST_DISPELS[myClass()]
   local out = {}
   for _, k in ipairs(KINDS) do
-    local heal = k.value == "auto" or k.value == "smart" or k.value == "max" or k.value == "rank"
+    local heal = k.value == "smart" or k.value == "max" or k.value == "rank"
     if (not heal or mode == "heal") and (k.value ~= "cure" or hasCure) then out[#out + 1] = k end
   end
   return out
@@ -3323,7 +3259,7 @@ local function rankOptions(key)
 end
 
 local function buildClicks(p)
-  local hint = UI:Text(p, "|cffaaaaaaPick what each click does on a HealAssist frame. |cffffd100Smart|r|cffaaaaaa = the rank is chosen from how much health the person is missing (steps on the Ranks tab). |cffffd100Auto|r|cffaaaaaa = smart, but switches to your group heal when the people around them are hurt too (Group heal tab).|r", "small")
+  local hint = UI:Text(p, "|cffaaaaaaPick what each click does on a HealAssist frame. |cffffd100Rank by where you click|r|cffaaaaaa = the health bar is cut into one area per rank (steps on the Ranks tab): click where the green bar ends and that area's rank is cast - also in combat.|r", "small")
   hint:SetPoint("TOPLEFT", 14, -6); hint:SetWidth(W - 28); hint:SetJustifyH("LEFT")
   p.hint, p.hintHeal = hint, hint:GetText()
   local sf, child = UI:Scroll(p, W - 16, 320)
@@ -3339,7 +3275,7 @@ local function buildClicks(p)
     local function changed() refreshAll(); S:RefreshHealAssist() end
     row.kind = UI:Dropdown(child, 210, kindOptions, "none", function(v)
       local b = cur(); b.kind = v
-      if (v == "smart" or v == "auto" or v == "max" or v == "rank") and not b.key then b.key = classKeys()[1] end
+      if (v == "smart" or v == "max" or v == "rank") and not b.key then b.key = classKeys()[1] end
       if v == "cure" and not b.cure then local o = cureOptions()[1]; b.cure = o and o.value end
       if v == "rank" and not b.rank then b.rank = 1 end
       changed()
@@ -3362,7 +3298,7 @@ local function buildClicks(p)
       local b = CL().binds[bk]
       local kind = type(b) == "table" and b.kind or "none"
       self.kind:SetValue(kind)
-      local spelly = kind == "smart" or kind == "auto" or kind == "max" or kind == "rank"
+      local spelly = kind == "smart" or kind == "max" or kind == "rank"
       self.spell:SetShown(spelly); self.rank:SetShown(kind == "rank"); self.cure:SetShown(kind == "cure")
       if kind == "cure" then
         self.cure:SetValue(b.cure)
@@ -3375,15 +3311,12 @@ local function buildClicks(p)
     y = y - 28
   end end
   local yb = -378
-  local cl = UI:Text(p, "Fallback in combat:", "small"); cl:SetPoint("TOPLEFT", 14, yb - 5)
+  local cl = UI:Text(p, "Outside the bar areas, cast:", "small"); cl:SetPoint("TOPLEFT", 14, yb - 5)
   p.healLabels = { cl }
   p.combat = UI:Dropdown(p, 150, { { value = "max", text = "The max rank" }, { value = "mid", text = "The middle rank" },
-    { value = "low", text = "Rank 1" }, { value = "keep", text = "The rank gauged before the fight" } }, CL().combat, function(v) CL().combat = v end)
+    { value = "low", text = "Rank 1" } }, CL().combat, function(v) CL().combat = v; refreshAll() end)
   p.combat:SetPoint("TOPLEFT", 250, yb)
-  p.live = UI:Check(p, "Live rank in combat", CL().live, function(v) CL().live = v; refreshAll() end,
-    { "Experimental workaround: every click measures the person's health bar with a secure snippet and casts the matching rank - in combat too.", "If the game refuses it, the click casts the rank picked on the left instead." })
-  p.live:SetPoint("LEFT", p.combat, "RIGHT", 12, 0)
-  p.live:Hide()   -- blocked on WoW Forever (protected frames can't follow the health bar); zones replace it
+  UI:Tip(p.combat, "Outside the bar areas", { "What a \"rank by where you click\" click casts when it doesn't land on the health bar's rank areas (the name, the edges), or when the areas are off." })
   p.zones = UI:Check(p, "Rank zones on the health bar", L().zones, function(v) L().zones = v; refreshAll() end,
     { "Click where the green bar ends: each part of the bar casts the rank for that health - also in combat.", "Shift / Ctrl / Alt clicks and right clicks still do what you set here (Alt + left click always targets)." })
   p.zones:SetPoint("LEFT", p.combat, "RIGHT", 12, 0)
@@ -3393,7 +3326,7 @@ local function buildClicks(p)
   p.castBy = UI:Dropdown(p, 200, { { value = "id", text = "Spell ID (default)" }, { value = "name", text = "Name (Rank N)" } }, L().castBy,
     function(v) L().castBy = v; refreshAll() end)
   p.castBy:SetPoint("TOPLEFT", 250, yb)
-  UI:Tip(p.castBy, "Cast ranks by", { "Switch to \"Name (Rank N)\" only if a smart click casts the wrong rank or nothing at all." })
+  UI:Tip(p.castBy, "Cast ranks by", { "Switch to \"Name (Rank N)\" only if a click casts the wrong rank or nothing at all." })
   yb = yb - 32
   local note = UI:Text(p, "|cffff9933Picking the rank|r |cffaaaaaaWoW Forever hides health from addons and locks what a click casts. Two ways that work, also in combat: |cffffd100Rank zones|r|cffaaaaaa - click where the green bar ends and that part of the bar casts the rank for that health; |cffffd100Rank ladder|r|cffaaaaaa - Shift / Ctrl + left click cast set ranks and the marks show where each starts. |cffffd100Alt + left click|r|cffaaaaaa always targets.|r", "small")
   note:SetPoint("TOPLEFT", 14, yb); note:SetWidth(W - 28); note:SetJustifyH("LEFT")
@@ -3420,8 +3353,7 @@ local function buildClicks(p)
     for _, w in ipairs({ self.combat, self.castBy, self.zones }) do w:SetShown(mode == "heal") end
     if self.healLabels then for _, w in ipairs(self.healLabels) do w:SetShown(mode == "heal") end end
     for _, r in ipairs(self.rows) do r:Refresh() end
-    self.combat:SetValue(CL().combat); self.castBy:SetValue(L().castBy); self.live:SetChecked(CL().live and true or false)
-    self.live.label:SetText(S.HealAssistLiveBroken and "Live rank in combat |cffff7777(blocked by the game)|r" or "Live rank in combat")
+    self.combat:SetValue(CL().combat); self.castBy:SetValue(L().castBy)
     self.zones:SetChecked(L().zones and true or false)
   end
 end
@@ -3519,6 +3451,8 @@ local function buildRankVisual(p, top, height)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
       local val = th(p.key, self.rank)
       GameTooltip:AddLine("Rank " .. self.rank .. ": " .. val .. "% missing or more", 1, 0.82, 0)
+      local offT = spellCfg(p.key).off
+      if type(offT) == "table" and offT[self.rank] then GameTooltip:AddLine("Switched off: not used (Use ranks, below the bar).", 1, 0.5, 0.5) end
       if v.dragging == self then
         GameTooltip:AddLine("Release to set it.", 0.6, 1, 0.6)
       else
@@ -3621,6 +3555,8 @@ local function buildRankVisual(p, top, height)
       pn.rank = r
       local val = th(key, r)
       local have = R and R.byRank[r]
+      local cfgOff = spellCfg(key).off
+      if have and type(cfgOff) == "table" and cfgOff[r] then have = nil end      -- switched off: shown like an unknown rank
       local x = self:XFor(val)
       local off = val > rg
       local row = (math.abs(x - lastX[1]) < 34) and 2 or 1
@@ -3661,7 +3597,7 @@ end
 
 local function buildRanks(p)
   p.key = nil
-  local hint = UI:Text(p, "|cffaaaaaaFor each rank: heal with it when the person is missing at least this much health. The highest rank whose step is reached is cast (only ranks you know). For a group heal the step is checked against the whole cluster.|r", "small")
+  local hint = UI:Text(p, "|cffaaaaaaEach rank's step is where its click area on the health bar starts: a click where the green bar ends casts that area's rank. Switch ranks off below to leave them out (their area goes to the next rank down).|r", "small")
   hint:SetPoint("TOPLEFT", 14, -6); hint:SetWidth(W - 28); hint:SetJustifyH("LEFT")
   local sl = UI:Text(p, "Spell:", "small"); sl:SetPoint("TOPLEFT", 14, -52)
   p.spell = UI:Dropdown(p, 220, spellOptions, nil, function(v) p.key = v; p:Refresh() end)
@@ -3669,7 +3605,55 @@ local function buildRanks(p)
   p.icon = p:CreateTexture(nil, "ARTWORK"); p.icon:SetSize(22, 22); p.icon:SetPoint("LEFT", p.spell, "RIGHT", 8, 0)
   -- the steps are set only by dragging the pins on the bar
   buildRankVisual(p, -80, 320)
-  local yb = -410
+  local yb = -408
+  -- r47: switch ranks on / off (user: "only use 3, 5 and 8")
+  local ul = UI:Text(p, "Use ranks:", "small"); ul:SetPoint("TOPLEFT", 14, yb - 4)
+  p.chips = {}
+  for r = 1, 12 do
+    local c = CreateFrame("Button", nil, p)
+    c:SetSize(36, 20); c:SetPoint("TOPLEFT", 100 + (r - 1) * 40, yb)
+    c.bg = c:CreateTexture(nil, "BACKGROUND"); c.bg:SetAllPoints()
+    c.text = UI:Text(c, "R" .. r, "small"); c.text:SetPoint("CENTER", 0, 0)
+    c.rank = r
+    c:SetScript("OnClick", function(self)
+      local ok, why = S.HealAssistToggleRank(p.key, self.rank)
+      if not ok and why == "last" then S:Print("HealAssist: keep at least one rank of " .. sname(p.key) .. " on.")
+      elseif not ok and why == "combat" then S:Print("HealAssist: change ranks after the fight.") end
+      p:Refresh()
+      if GameTooltip and GameTooltip.GetOwner and GameTooltip:GetOwner() == self and self:GetScript("OnEnter") then self:GetScript("OnEnter")(self) end
+    end)
+    c:SetScript("OnEnter", function(self)
+      if not GameTooltip or not p.key then return end
+      GameTooltip:SetOwner(self, "ANCHOR_TOP")
+      local R = ranks(p.key)
+      local offT = spellCfg(p.key).off
+      if not (R and R.byRank[self.rank]) then GameTooltip:AddLine("Rank " .. self.rank .. ": not learned", 0.7, 0.7, 0.7)
+      elseif type(offT) == "table" and offT[self.rank] then GameTooltip:AddLine("Rank " .. self.rank .. ": off", 1, 0.5, 0.5); GameTooltip:AddLine("Click to use it again.", 0.8, 0.8, 0.8)
+      else GameTooltip:AddLine("Rank " .. self.rank .. ": used", 0.4, 1, 0.4); GameTooltip:AddLine("Click to switch it off: its part of the bar goes to the next rank down, and rank picks skip it.", 0.8, 0.8, 0.8, true) end
+      GameTooltip:Show()
+    end)
+    c:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+    p.chips[r] = c
+  end
+  function p:RefreshChips()
+    local key = self.key
+    local R = key and ranks(key)
+    local n = key and min(12, topRank(key)) or 0
+    local offT = key and spellCfg(key).off
+    for r, c in ipairs(self.chips) do
+      if r > n then c:Hide() else
+        c:Show()
+        local known = R and R.byRank[r]
+        local off = type(offT) == "table" and offT[r]
+        local col = BAND[((r - 1) % #BAND) + 1]
+        if known and not off then c.bg:SetColorTexture(col[1] * 0.7, col[2] * 0.7, col[3] * 0.7, 1); c.text:SetText("|cffffffffR" .. r .. "|r")
+        elseif known then c.bg:SetColorTexture(0.12, 0.12, 0.12, 1); c.text:SetText("|cff777777R" .. r .. "|r")
+        else c.bg:SetColorTexture(0.06, 0.06, 0.06, 0.8); c.text:SetText("|cff444444R" .. r .. "|r") end
+        c.isOff = off and true or false
+      end
+    end
+  end
+  yb = yb - 34
   local bl = UI:Text(p, "Missing less than the first step:", "small"); bl:SetPoint("TOPLEFT", 14, yb - 5)
   p.below = UI:Dropdown(p, 200, { { value = "low", text = "Cast the lowest rank" }, { value = "skip", text = "Don't cast" } }, "low",
     function(v) if p.key then spellCfg(p.key).below = v; refreshAll(); p:Refresh() end end)
@@ -3681,12 +3665,13 @@ local function buildRanks(p)
     if not self.key or SPELLS[self.key].class ~= myClass() then self.key = primaryKey() or keys[1] end
     local key = self.key
     self.vis:Show()
-    if not key then self.spell:SetValue(nil); self.spell.text:SetText("|cff777777No healing spells for your class|r"); self.example:SetText(""); self.vis:Layout(); return end
+    if not key then self.spell:SetValue(nil); self.spell.text:SetText("|cff777777No healing spells for your class|r"); self.example:SetText(""); self.vis:Layout(); self:RefreshChips(); return end
     self.spell:SetValue(key)
     self.spell.text:SetText(sname(key) .. (knownKey(key) and "" or " |cff777777(not learned)|r"))
     local R = ranks(key)
     self.icon:SetTexture((R and R.icon) or spellIcon(SPELLS[key].ids[1]))
     self.vis:Layout()
+    self:RefreshChips()
     self.below:SetValue(spellCfg(key).below)
     self:RefreshText()
   end
@@ -3699,62 +3684,7 @@ local function buildRanks(p)
       local r = pickRank(key, m)
       ex[#ex + 1] = m .. "% -> " .. (r and ("|cffffd100R" .. r .. "|r") or "|cff777777none|r")
     end
-    self.example:SetText("|cffaaaaaaWith what you know now, missing:|r  " .. table.concat(ex, "   "))
-  end
-end
-
-local function buildGroup(p)
-  local hint = UI:Text(p, "", "small")
-  hint:SetPoint("TOPLEFT", 14, -6); hint:SetWidth(W - 28); hint:SetJustifyH("LEFT")
-  p.hint = hint
-  local y = -64
-  p.on = UI:Check(p, "Auto clicks switch to the group heal", true, function(v) CL().group.on = v; refreshAll() end,
-    "Off: auto clicks behave like smart clicks.")
-  p.on:SetPoint("TOPLEFT", 16, y); y = y - 34
-  p.others = UI:Slider(p, W - 40, "Others hurt around them", 1, 4, 1, 2, function(v) CL().group.minOthers = v; refreshAll(); p:Refresh() end)
-  p.others:SetPoint("TOPLEFT", 16, y); y = y - 30
-  p.miss = UI:Slider(p, W - 40, "...each missing at least", 0, 60, 1, 10, function(v) CL().group.minMiss = v; refreshAll(); p:Refresh() end, function(v) return v .. "%" end)
-  p.miss:SetPoint("TOPLEFT", 16, y); y = y - 30
-  p.range = UI:Slider(p, W - 40, "Jump range (yards)", 5, 40, 0.5, 12.5, function(v) CL().group.range = v; refreshAll() end, function(v) return string.format("%.1f", v) end)
-  p.range:SetPoint("TOPLEFT", 16, y); y = y - 34
-  local rl = UI:Text(p, "Rank from the cluster's:", "small"); rl:SetPoint("TOPLEFT", 16, y - 5)
-  p.rule = UI:Dropdown(p, 260, { { value = "all", text = "Least hurt of them (all are missing it)" }, { value = "avg", text = "Average missing" } }, "all",
-    function(v) CL().group.rule = v; refreshAll(); p:Refresh() end)
-  p.rule:SetPoint("TOPLEFT", 200, y); y = y - 40
-  p.info = UI:Text(p, "", "small"); p.info:SetPoint("TOPLEFT", 16, y); p.info:SetWidth(W - 32); p.info:SetJustifyH("LEFT")
-  local toRanks = UI:Button(p, "Group heal ranks...", 150, 22, function()
-    local g = groupKey()
-    for _, k in ipairs(classKeys()) do if SPELLS[k].group and not g then g = k end end
-    if g then panes[2].key = g end
-    win.tabs:Select(2)
-  end)
-  toRanks:SetPoint("BOTTOMLEFT", 14, 14)
-  function p:Refresh()
-    local g = groupKey()
-    local any
-    for _, k in ipairs(classKeys()) do if SPELLS[k].group then any = any or k end end
-    g = g or any
-    local gr = CL().group
-    if not g then
-      self.hint:SetText("|cffaaaaaaYour class has no group heal with ranks here. Smart clicks still gauge single-target ranks.|r")
-      self.info:SetText("")
-      return
-    end
-    local sp = SPELLS[g]
-    self.hint:SetText("|cffaaaaaaGroup heal: |cffffd100" .. sname(g) .. "|r|cffaaaaaa" .. (knownKey(g) and "" or " (not learned yet)") ..
-      ". An |cffffd100auto|r|cffaaaaaa click casts it instead of your single heal when the person you click AND enough people " ..
-      (sp.group == "party" and "in your party (in range)" or "near them") .. " are hurt. Its rank comes from the steps on the Ranks tab, checked against the cluster.|r")
-    self.on:SetChecked(gr.on ~= false)
-    self.others:SetValue(gr.minOthers); self.miss:SetValue(gr.minMiss); self.range:SetValue(gr.range)
-    self.range:SetShown(sp.group ~= "party")
-    self.rule:SetValue(gr.rule)
-    local ex = {}
-    for _, m in ipairs({ 5, 10, 20, 30 }) do
-      local r = knownKey(g) and pickRank(g, m)
-      ex[#ex + 1] = "all missing " .. m .. "% -> " .. (r and ("|cff66ddff" .. sname(g) .. " R" .. r .. "|r") or "|cff777777-|r")
-    end
-    self.info:SetText("Example (" .. (gr.minOthers + 1) .. " people hurt): " .. table.concat(ex, ",  ") ..
-      (sp.group == "chain" and "\n\n|cffaaaaaa\"Near them\" uses real positions where the game gives them (open world). In dungeons and raids it falls back to everyone in your healing range.|r" or ""))
+    self.example:SetText("|cffaaaaaaA click where the bar shows this much missing casts:|r  " .. table.concat(ex, "   "))
   end
 end
 
@@ -3976,7 +3906,7 @@ local function buildRaid(p)
     out[#out + 1] = { value = "none", text = "Nothing" }
     return out
   end
-  local rankOpts = { { value = "smart", text = "Smart" }, { value = "top", text = "Top rank" }, { value = "tier3", text = "Heavy tier" },
+  local rankOpts = { { value = "top", text = "Top rank" }, { value = "tier3", text = "Heavy tier" },
     { value = "tier2", text = "Medium tier" }, { value = "tier1", text = "Light tier" } }
   p.keyRows = {}
   for i = 1, 5 do
@@ -4040,10 +3970,160 @@ function S:RefreshHealAssist()
   for _, p in ipairs(panes) do if p.Refresh and p:IsShown() then p:Refresh() end end
 end
 
+---------------------------------------------------------------------------
+-- r47: settings search (user: "Add search at top to find settings"). Walks the tabs' visible
+-- labels (checks, sliders, dropdown captions, buttons, headings); picking a hit opens its tab,
+-- scrolls it into view and flashes a gold box around it.
+---------------------------------------------------------------------------
+local TABNAMES
+local function plainText(t) return (t:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("^%s+", ""):gsub("%s+$", "")) end
+local function shownUpTo(obj, top)
+  local o, n = obj, 0
+  while o and o ~= top and n < 30 do
+    if o.IsShown and not o:IsShown() then return false end
+    o = o.GetParent and o:GetParent()
+    n = n + 1
+  end
+  return o == top
+end
+local function searchSettings(q)
+  local out = {}
+  q = type(q) == "string" and plainText(q):lower() or ""
+  if #q < 2 or not win or not win.pages then return out end
+  local seen = {}
+  local function visit(f, i, pane, depth)
+    if depth > 12 or #out >= 60 then return end
+    local regs = { pcall(function() return f:GetRegions() end) }
+    for j = 2, #regs do
+      local r = regs[j]
+      if type(r) == "table" and r.GetObjectType and r:GetObjectType() == "FontString" then
+        local t = r:GetText()
+        if type(t) == "string" and not isSecret(t) then
+          t = plainText(t)
+          local k = i .. ":" .. t
+          if #t >= 2 and #t <= 80 and not seen[k] and t:lower():find(q, 1, true) and shownUpTo(r, pane) then
+            seen[k] = true
+            out[#out + 1] = { text = t, tab = i, tabName = TABNAMES and TABNAMES[i] or tostring(i), obj = r }
+            if #out >= 60 then return end
+          end
+        end
+      end
+    end
+    local kids = { pcall(function() return f:GetChildren() end) }
+    for j = 2, #kids do if type(kids[j]) == "table" then visit(kids[j], i, pane, depth + 1) end end
+  end
+  for i, pane in ipairs(win.pages) do visit(pane, i, pane, 0) end
+  -- exact / starting matches first, then by tab
+  table.sort(out, function(a, b)
+    local as, bs = a.text:lower():sub(1, #q) == q, b.text:lower():sub(1, #q) == q
+    if as ~= bs then return as end
+    if a.tab ~= b.tab then return a.tab < b.tab end
+    return a.text < b.text
+  end)
+  for k = #out, 13, -1 do out[k] = nil end      -- the list shows 12
+  return out
+end
+S.HealAssistSearch = searchSettings
+local flashBox
+local function goToHit(hit)
+  if not hit or not win then return end
+  win.tabs:Select(hit.tab)
+  local obj = hit.obj
+  -- a check / slider label: box the whole control
+  local par = obj.GetParent and obj:GetParent()
+  local from = (par and par.label == obj) and par or obj
+  -- inside a scroll frame: scroll it into view
+  local o, n = obj, 0
+  while o and n < 12 do
+    if o.GetObjectType and o:GetObjectType() == "ScrollFrame" then
+      local top, it = o:GetTop(), obj:GetTop()
+      if type(top) == "number" and type(it) == "number" and o.SetVerticalScroll then
+        local cur = o.GetVerticalScroll and o:GetVerticalScroll() or 0
+        local range = o.GetVerticalScrollRange and o:GetVerticalScrollRange() or 0
+        o:SetVerticalScroll(max(0, min(range, cur + (top - it) - 20)))
+      end
+      break
+    end
+    o = o.GetParent and o:GetParent(); n = n + 1
+  end
+  if not flashBox then
+    flashBox = CreateFrame("Frame", nil, win)
+    flashBox.edges = {}
+    for k = 1, 4 do local t = flashBox:CreateTexture(nil, "OVERLAY"); t:SetColorTexture(1, 0.82, 0, 1); flashBox.edges[k] = t end
+    local e = flashBox.edges
+    e[1]:SetPoint("TOPLEFT"); e[1]:SetPoint("TOPRIGHT"); e[1]:SetHeight(2)
+    e[2]:SetPoint("BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT"); e[2]:SetHeight(2)
+    e[3]:SetPoint("TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT"); e[3]:SetWidth(2)
+    e[4]:SetPoint("TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT"); e[4]:SetWidth(2)
+  end
+  flashBox:SetFrameLevel((win:GetFrameLevel() or 1) + 50)
+  flashBox:ClearAllPoints()
+  flashBox:SetPoint("TOPLEFT", from, "TOPLEFT", -5, 4)
+  flashBox:SetPoint("BOTTOMRIGHT", obj, "BOTTOMRIGHT", 5, -4)
+  flashBox.left = 2
+  flashBox:SetAlpha(1); flashBox:Show()
+  flashBox:SetScript("OnUpdate", function(self, el)
+    self.left = self.left - (el or 0)
+    if self.left <= 0 then self:Hide(); self:SetScript("OnUpdate", nil) return end
+    self:SetAlpha(0.45 + 0.55 * math.abs(math.sin(self.left * 4)))
+  end)
+end
+S.HealAssistSearchGo = goToHit
+local function buildSearch()
+  local box = UI:Edit(win, 170, 22, "Search settings...", function(self) local hits = searchSettings(self:GetText()); if hits[1] then goToHit(hits[1]); win.searchList:Hide() end end)
+  box:SetPoint("TOPRIGHT", -14, -40)
+  box:SetFrameLevel((win.tabs:GetFrameLevel() or 1) + 5)
+  win.search = box
+  local list = CreateFrame("Frame", nil, win, BACKDROP_T)
+  list:SetPoint("TOPRIGHT", box, "BOTTOMRIGHT", 0, -2); list:SetWidth(300)
+  list:SetFrameLevel((win:GetFrameLevel() or 1) + 60)
+  if list.SetBackdrop then
+    list:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    list:SetBackdropColor(0.05, 0.05, 0.06, 0.97); list:SetBackdropBorderColor(C(UI:Theme().gold))
+  end
+  list:EnableMouse(true)
+  list:Hide()
+  list.rows = {}
+  win.searchList = list
+  local function show(hits)
+    for _, r in ipairs(list.rows) do r:Hide() end
+    local n = max(1, #hits)
+    for i = 1, n do
+      local r = list.rows[i]
+      if not r then
+        r = CreateFrame("Button", nil, list)
+        r:SetHeight(20); r:SetPoint("TOPLEFT", 4, -4 - (i - 1) * 20); r:SetPoint("TOPRIGHT", -4, -4 - (i - 1) * 20)
+        r.hl = r:CreateTexture(nil, "HIGHLIGHT"); r.hl:SetAllPoints(); r.hl:SetColorTexture(1, 0.82, 0, 0.15)
+        r.text = UI:Text(r, "", "small"); r.text:SetPoint("LEFT", 6, 0); r.text:SetPoint("RIGHT", -6, 0); r.text:SetJustifyH("LEFT")
+        if r.text.SetWordWrap then r.text:SetWordWrap(false) end
+        r:SetScript("OnClick", function(self) if self.hit then goToHit(self.hit); list:Hide(); box:ClearFocus() end end)
+        list.rows[i] = r
+      end
+      local h = hits[i]
+      r.hit = h
+      r.text:SetText(h and (h.text .. "  |cff888888- " .. h.tabName .. "|r") or "|cff888888No setting matches that.|r")
+      r:Show()
+    end
+    list:SetHeight(8 + n * 20)
+    list:Show()
+  end
+  box:HookScript("OnTextChanged", function(self, user)
+    local t = self:GetText() or ""
+    if #plainText(t) < 2 then list:Hide() return end
+    show(searchSettings(t))
+  end)
+  box:HookScript("OnEscapePressed", function() list:Hide() end)
+  box:HookScript("OnEditFocusLost", function()
+    local function close() if not (list.IsMouseOver and list:IsMouseOver()) then list:Hide() end end
+    if C_Timer and C_Timer.After then C_Timer.After(0.2, close) else close() end
+  end)
+  win:HookScript("OnHide", function() list:Hide() end)
+end
+
 local function build()
   win = UI:Window("CC_HealAssist", "HealAssist", W, H)
-  local names = { "Clicks", "Ranks", "Group heal", "Frames", "Auras", "Raid" }
-  local builders = { buildClicks, buildRanks, buildGroup, buildLook, buildDispels, buildRaid }
+  local names = { "Clicks", "Ranks", "Frames", "Auras", "Raid" }
+  local builders = { buildClicks, buildRanks, buildLook, buildDispels, buildRaid }
   for i = 1, #names do
     local p = CreateFrame("Frame", nil, win)
     p:SetPoint("TOPLEFT", 0, -70); p:SetPoint("BOTTOMRIGHT", 0, 0)
@@ -4057,7 +4137,9 @@ local function build()
     if panes[i].Refresh then panes[i]:Refresh() end
   end)
   win.tabs:SetPoint("TOPLEFT", 14, -38); win.tabs:SetPoint("TOPRIGHT", -14, -38)
+  TABNAMES = names
   win.tabs:Select(1)
+  buildSearch()
   win:HeaderButton("heal", "Test mode", "A made-up group with changing health, so you see every setting live. Click again to stop.", function() S.HealAssistTest() end)
   win:HookScript("OnShow", function() rankCache = nil; S:RefreshHealAssist() end)
 end
@@ -4184,7 +4266,7 @@ hotReportBody = function(out)
   for k, c2 in pairs(counts) do parts[#parts + 1] = k .. "=" .. c2 end
   out("roles in the group: %s", table.concat(parts, ", "))
 end
-S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: healing frames with click casting and rank gauging", function(rest)
+S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: healing frames with click casting and rank click areas", function(rest)
   rest = S.Trim(rest or ""):lower()
   if rest == "preview" then S.HealAssistTest() return end
   if rest == "spells" then S:ShowHealAssistSpells() return end
@@ -4219,8 +4301,8 @@ S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: hea
         print("  " .. bindLabel(mod, btn) .. ": " .. tostring(label) .. " |cff888888[" .. tostring(typ) .. " " .. tostring(spell) .. "]|r")
       end
     end end
-    print("  in-combat badge: " .. tostring(curveState.ok) .. ", live rank in combat: " .. tostring(CL().live) .. (S.HealAssistLiveBroken and (" |cffff7777blocked: " .. S.HealAssistLiveBroken .. "|r") or ""))
-    print("  health hidden from addons: " .. tostring(healthHidden(u)) .. ", game-picked rank on click: " .. tostring(hc.attrOK == nil and "not tried yet" or hc.attrOK))
+    print("  in-combat marks / badges: " .. tostring(curveState.ok) .. ", rank click areas: " .. tostring(L().zones and true or false))
+    print("  health hidden from addons: " .. tostring(healthHidden(u)) .. " (ranks come from where you click, not from health)")
     local lc = S.HealAssistLastCast and S.HealAssistLastCast()
     if lc then print(string.format("  last cast check: asked Rank %s, game cast Rank %s (%s, by %s)", tostring(lc.want), tostring(lc.got), sname(lc.key), tostring(lc.by))) end
     for _, b in ipairs(kids) do
