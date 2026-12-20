@@ -218,7 +218,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 38, "revision line registered")
+check(S.rev == 39, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -941,6 +941,28 @@ do
   check(tf1 and tf1.haRoleK == "TANK" and tf1.roleIcon.__shown, "roles: test mode's first person is a tank")
   S.HealAssistTest(false)
   UnitGroupRolesAssigned = nil
+end
+
+-- r39: role icons use the game's atlases (the LFG texture draws nothing on Forever)
+do
+  local RAID = S.HealAssistRaid
+  local rk = kid("party1")
+  local known = { ["UI-LFG-RoleIcon-Healer"] = true }
+  C_Texture = { GetAtlasInfo = function(n) return known[n] and { width = 16 } or nil end }
+  UnitGroupRolesAssigned = function(u) return u == "party1" and "HEALER" or "NONE" end
+  fire("PLAYER_ROLES_ASSIGNED"); rk.__shown = true; S.HealAssistTick()
+  local ic = rk.roleIcon
+  check(ic, "r39: healer icon made")
+  local got
+  ic.SetAtlas = function(self, name) got = name end
+  rk.haRoleK = nil; S.HealAssistTick()
+  check(got == "UI-LFG-RoleIcon-Healer" and rk.haRoleArt == "UI-LFG-RoleIcon-Healer", "r39: healer drawn from the game's atlas: " .. tostring(got))
+  check(RAID.roleAtlas("TANK") == nil, "r39: an atlas the client lacks is skipped (texture fallback)")
+  UnitGroupRolesAssigned = function(u) return u == "party1" and "TANK" or "NONE" end
+  fire("PLAYER_ROLES_ASSIGNED"); got = nil; S.HealAssistTick()
+  check(got == nil and rk.haRoleArt and rk.haRoleArt:find("PORTROLES"), "r39: no tank atlas -> old texture: " .. tostring(rk.haRoleArt))
+  C_Texture, UnitGroupRolesAssigned = nil, nil
+  fire("PLAYER_ROLES_ASSIGNED"); S.HealAssistTick()
 end
 
 -- r35: rows get a full read, icons grow from their corner, hidden roles drawn by the game, /heal hots

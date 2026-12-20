@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 38
+local REV = 39
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -983,6 +983,28 @@ local ROLES = {
   MAINASSIST = { "Interface\\GroupFrame\\UI-Group-MainAssistIcon", 0, 1, 0, 1 },
 }
 RAID.ROLES = ROLES
+-- the game's own role atlases, as EllesmereUI uses on WoW Forever (the old LFG texture file draws nothing
+-- there - seen in game 2026-12-19); the first one this client knows wins, else the texture above
+local ROLE_ATLAS = {
+  TANK = { "UI-LFG-RoleIcon-Tank", "roleicon-tiny-tank", "GM-icon-role-tank" },
+  HEALER = { "UI-LFG-RoleIcon-Healer", "roleicon-tiny-healer", "GM-icon-role-healer" },
+  DAMAGER = { "UI-LFG-RoleIcon-DPS", "roleicon-tiny-dps", "GM-icon-role-dps" },
+}
+local atlasPick = {}
+local function roleAtlas(role)
+  local hit = atlasPick[role]
+  if hit ~= nil then return hit or nil end
+  local info = C_Texture and C_Texture.GetAtlasInfo
+  if not info then return nil end                  -- can't tell yet: ask again next time
+  hit = false
+  for _, name in ipairs(ROLE_ATLAS[role] or {}) do
+    local ok, a = pcall(info, name)
+    if ok and a then hit = name; break end
+  end
+  atlasPick[role] = hit
+  return hit or nil
+end
+RAID.roleAtlas = roleAtlas
 local roleCache, roleAt = {}, {}  -- unit -> role or false; cleared when the group changes, re-read every 2 s
 function RAID.roleReset() wipe(roleCache) end
 function RAID.role(u)
@@ -1064,7 +1086,12 @@ function RAID.paintRole(b, role, u)
   else
     if b.haRoleK ~= role or b.haRoleS ~= size then
       b.haRoleK, b.haRoleS = role, size
-      ic:SetTexture(t[1]); ic:SetTexCoord(t[2], t[3], t[4], t[5])
+      local atlas = roleAtlas(role)
+      if not (atlas and ic.SetAtlas and pcall(ic.SetAtlas, ic, atlas)) then
+        atlas = nil
+        ic:SetTexture(t[1]); ic:SetTexCoord(t[2], t[3], t[4], t[5])
+      end
+      b.haRoleArt = atlas or t[1]
       ic:SetSize(size, size); ic:ClearAllPoints(); ic:SetPoint("TOPLEFT", b, "TOPLEFT", 2, -2)
     end
     ic:Show()
@@ -3893,6 +3920,9 @@ hotReportBody = function(out)
       out("role icon: size %s, ours shown %s (%s), game's shown %s, game's paint failed %s, name inset %s", tostring(RAID.roleSize(b)),
         b.roleIcon and call(b.roleIcon, "IsShown") or "none", tostring(b.haRoleK), b.roleSecret and call(b.roleSecret, "IsShown") or "none",
         tostring(b.haSecretFail), tostring(b.haNameInset))
+      if b.roleIcon then out("our icon: art %s, atlas now %s, texture %s, alpha %s, size %sx%s, visible %s, layer %s",
+        tostring(b.haRoleArt), call(b.roleIcon, "GetAtlas"), call(b.roleIcon, "GetTexture"), call(b.roleIcon, "GetAlpha"),
+        call(b.roleIcon, "GetWidth"), call(b.roleIcon, "GetHeight"), call(b.roleIcon, "IsVisible"), call(b.roleIcon, "GetDrawLayer")) end
       if b.roleSecret then out("game's icon: atlas %s, alpha %s, size %sx%s", call(b.roleSecret, "GetAtlas"), call(b.roleSecret, "GetAlpha"),
         call(b.roleSecret, "GetWidth"), call(b.roleSecret, "GetHeight")) end
       break
