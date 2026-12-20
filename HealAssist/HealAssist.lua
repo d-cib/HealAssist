@@ -15,7 +15,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 48
+local REV = 49
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -218,7 +218,7 @@ local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
   locked = true, marks = true, markNums = false, badge = false, combatBadge = false,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
-  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3, deadRes = true,
+  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.15, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3, deadRes = true,
   reach = true, reachCH = 12.5, reachWG = 15,
 }
 
@@ -271,6 +271,9 @@ local function store()
   if not h.look.cleanV1 then h.look.cleanV1 = true; h.look.markNums = false end   -- r7: rank numbers off (too busy)
   -- r42: the R# rank badge is gone (user: it doesn't work in combat anyway); raid letter badges stay
   if not h.look.badgeV2 then h.look.badgeV2 = true; h.look.badge = false; h.look.combatBadge = false end
+  -- r49: the debuff tint covered the health (user: "Can't see threw the color change when poisened or
+  -- diseased"): a faint wash + a coloured border around the bar instead. Old strong settings come down once.
+  if not h.look.washV2 then h.look.washV2 = true; if (tonumber(h.look.dispelWash) or 0) > 0.15 then h.look.dispelWash = 0.15 end end
   if not h.look.roleV2 then h.look.roleV2 = true; if h.look.roleSize == 12 then h.look.roleSize = 16 end end   -- r40: bigger role icons
   h.classes = type(h.classes) == "table" and h.classes or {}
   return h
@@ -1911,12 +1914,26 @@ local function makeFrameWatch(b)
     hold:SetFrameLevel(b.hp:GetFrameLevel() + 1)
     local wash = hold:CreateTexture(nil, "ARTWORK")
     wash:SetAllPoints(hold)
-    wash:SetTexture(WHITE); wash:SetAlpha(L().dispelWash or 0.6)
+    wash:SetTexture(WHITE); wash:SetAlpha(L().dispelWash or 0.15)
     btn:AddDispelTypeTexture(wash, { style = STYLE.PreserveAsset or 3, showWhenHarmful = true, customDispelColorMap = dispelColorMap(nil) })
     local icon = hold:CreateTexture(nil, "OVERLAY")
     icon:SetSize(14, 14); icon:SetPoint("CENTER", hold, "CENTER", 0, 0)
     btn:AddDispelTypeTexture(icon, { style = STYLE.CustomAsset or 4, showWhenHarmful = true, customDispelAssetMap = iconAssetMap() })
-    btn.haHold, btn.haWash, btn.haIcon = hold, wash, icon
+    -- r49: a 2 px border in the debuff's colour around the bar: the type stays easy to see while the
+    -- wash is faint enough to read the health through it
+    local edges = {}
+    for k = 1, 4 do
+      local e = hold:CreateTexture(nil, "OVERLAY", nil, 2)
+      e:SetTexture(WHITE)
+      if k == 1 then e:SetPoint("TOPLEFT"); e:SetPoint("TOPRIGHT"); e:SetHeight(2)
+      elseif k == 2 then e:SetPoint("BOTTOMLEFT"); e:SetPoint("BOTTOMRIGHT"); e:SetHeight(2)
+      elseif k == 3 then e:SetPoint("TOPLEFT"); e:SetPoint("BOTTOMLEFT"); e:SetWidth(2)
+      else e:SetPoint("TOPRIGHT"); e:SetPoint("BOTTOMRIGHT"); e:SetWidth(2) end
+      if pcall(btn.AddDispelTypeTexture, btn, e, { style = STYLE.PreserveAsset or 3, showWhenHarmful = true, customDispelColorMap = dispelColorMap(nil) }) then
+        edges[#edges + 1] = e
+      else e:Hide() end
+    end
+    btn.haHold, btn.haWash, btn.haIcon, btn.haEdges = hold, wash, icon, edges
   end)
   if not btn then return c, nil end
   b.haWatchBtn = btn
@@ -2238,7 +2255,7 @@ function S.HealAssistAuraWatch(b)
     c:SetShown(l.dispelColor and true or false)
     if b.haWatchUnit ~= u then b.haWatchUnit = u; pcall(c.SetUnit, c, u); if c.UpdateAllAuras then pcall(c.UpdateAllAuras, c) end end
     local w = b.haWatchBtn
-    if w.haWash then w.haWash:SetAlpha(l.dispelWash or 0.6) end
+    if w.haWash then w.haWash:SetAlpha(l.dispelWash or 0.15) end
     if w.haIcon then w.haIcon:SetShown(l.dispelText and true or false) end
   end
   for _, d in ipairs(b.haDispel or EMPTY_W) do
@@ -3972,7 +3989,8 @@ local function buildDispels(p)
   p.c3 = chk("Only debuffs my class can remove", "dispelMine")
   p.c4 = chk("Let the game draw debuffs (works in combat)", "dispelEngine",
     "Uses Blizzard's aura containers: the game itself tints the bar, writes the type and lights the right cure button, also in combat. Off: HealAssist reads debuffs itself (out of combat only).")
-  p.wash = UI:Slider(p, W - 40, "Bar tint strength", 0.2, 1, 0.05, L().dispelWash, function(v) L().dispelWash = v; refreshAll() end, function(v) return floor(v * 100 + 0.5) .. "%" end)
+  p.wash = UI:Slider(p, W - 40, "Bar tint strength", 0, 1, 0.05, L().dispelWash, function(v) L().dispelWash = v; refreshAll() end, function(v) return floor(v * 100 + 0.5) .. "%" end)
+  UI:Tip(p.wash, "Bar tint strength", { "How strongly a debuff tints the whole health bar. Low = you can still see the health through it; the coloured border around the bar shows the type (when the game draws debuffs). 0% = border only." })
   p.wash:SetPoint("TOPLEFT", 16, y); y = y - 30
   -- heal over time
   local hh = UI:Text(p, "|cffffd100Heal over time|r", "normal"); hh:SetPoint("TOPLEFT", 16, y - 4); y = y - 24
@@ -4004,7 +4022,7 @@ local function buildDispels(p)
     dispelCache = nil
     self.pos:SetValue(L().dispel); self.size:SetValue(L().dispelSize); self.idle:SetValue(L().dispelIdle)
     self.c1:SetChecked(L().dispelColor and true or false); self.c2:SetChecked(L().dispelText and true or false); self.c3:SetChecked(L().dispelMine and true or false)
-    self.c4:SetChecked(L().dispelEngine and true or false); self.wash:SetValue(L().dispelWash or 0.6)
+    self.c4:SetChecked(L().dispelEngine and true or false); self.wash:SetValue(L().dispelWash or 0.15)
     self.h1:SetChecked(L().hots and true or false); self.hwho:SetValue(L().hotWho or "mine"); self.hpos:SetValue(L().hotPos or "TOPLEFT")
     self.hsize:SetValue(L().hotSize or 14); self.hmax:SetValue(L().hotMax or 3)
     self.d1:SetChecked(L().debuffs and true or false); self.dsize:SetValue(L().debuffSize or 14)

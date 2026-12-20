@@ -226,7 +226,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 48, "revision line registered")
+check(S.rev == 49, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -661,7 +661,20 @@ fire("PLAYER_REGEN_ENABLED")
 local wc = b.haWatch
 check(wc and wc.__filter == "HARMFUL|RAID_PLAYER_DISPELLABLE" and wc.__unit == "party1", "frame watcher: dispellable filter, pointed at the unit")
 local wb = wc and wc.__kids2[1]
-check(wb and #wb.__dispel == 2 and wb.__dispel[1].o.style == 3 and wb.__dispel[1].o.customDispelColorMap.Poison, "bar wash registered with the game (PreserveAsset + colour map)")
+check(wb and #wb.__dispel == 6 and wb.__dispel[1].o.style == 3 and wb.__dispel[1].o.customDispelColorMap.Poison, "bar wash registered with the game (PreserveAsset + colour map)")
+check(wb and #wb.haEdges == 4 and wb.__dispel[3].o.style == 3 and wb.__dispel[6].o.customDispelColorMap.Disease, "r49: a 4-sided border in the debuff's colour registered with the game")
+check(S.db.global.healAssist.look.dispelWash == 0.15, "r49: tint strength 15% by default")
+do
+  local lk = S.db.global.healAssist.look
+  lk.dispelWash = 0.6; lk.washV2 = nil
+  fire("PLAYER_REGEN_ENABLED")
+  check(lk.dispelWash == 0.15 and lk.washV2, "r49: an old strong tint (60%) is brought down to 15% once")
+  lk.dispelWash = 0.5; fire("PLAYER_REGEN_ENABLED")
+  check(lk.dispelWash == 0.5, "r49: a strength picked afterwards is kept")
+  lk.dispelWash = 0; fire("PLAYER_REGEN_ENABLED")
+  check(lk.dispelWash == 0, "r49: 0% (border only) is allowed")
+  lk.dispelWash = 0.15
+end
 check(wb and wb.__dispel[2].o.style == 4 and wb.__dispel[2].o.customDispelAssetMap.Poison.asset:find("DebuffPoison"), "type icon registered with the game (CustomAsset)")
 check(wb and wb.__allPoints == b, "the game's slot button is pinned over the frame (SetAllPoints) - unplaced it never shows")
 check(b.haWatchBtn == wb, "frame marked as drawn by the game")

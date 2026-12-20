@@ -19,6 +19,7 @@ S.Changelog = {
       "Hold Shift with the mouse over a frame to see who your group heal could reach from that person: they glow green, also in combat. Chain Heal shows its first and second jumps, Wild Growth everyone around them (both in the open world - the game hides positions in dungeons and raids), Prayer of Healing your party group in range of you (everywhere). Jump distance and on / off on the Frames tab.",
     },
     changed = {
+      "A debuff no longer hides the health: the bar gets a faint tint plus a border in the debuff's colour, so you can still see how much health is left. Bar tint strength on the Auras tab (0% = border only).",
       "Smart heal and Auto heal are gone - they guessed the rank from the person's health, which the game hides in combat. Those clicks are now \"Rank by where you click\": click where the green bar ends and that part of the bar casts its rank, also in combat. The Group heal tab is gone with them.",
       "Hovering a click area on a frame shows its edges much more clearly: a thicker gold line on both sides, easy to see on small raid frames.",
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",
