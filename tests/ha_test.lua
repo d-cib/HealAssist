@@ -218,7 +218,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 37, "revision line registered")
+check(S.rev == 38, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -723,6 +723,7 @@ do
 end
 check(hc and hc.__unit == "party1", "HoT row pointed at the unit")
 local gb = hc and hc.__gbtn
+check(gb and gb.__w == 14 and gb.__h == 14, "HoT icons are sized (the engine only places them): " .. tostring(gb and gb.__w))
 check(gb and gb.__calls.SetIcon and gb.__calls.SetDurationCooldown and gb.__calls.SetDurationText, "HoT icon dressed: icon, swipe and seconds left drawn by the game")
 LK.hotSize = 20; S.HealAssistAuraWatch(b)
 local big = b.haHots

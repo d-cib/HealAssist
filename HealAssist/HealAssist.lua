@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 37
+local REV = 38
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -1919,6 +1919,9 @@ local function hotLook(b)
   return size, max(1, min(6, l.hotMax or 3, room)), (l.hotWho == "all") and "HELPFUL" or "HELPFUL|PLAYER", pos
 end
 local function dressHot(btn, size)
+  -- the engine only POSITIONS group buttons; their size is ours, and an unsized button draws nothing
+  -- (EllesmereUI_AuraKit ApplyStyleToRegions). Only allowed here, while the button is being made.
+  pcall(btn.SetSize, btn, size, size)
   pcall(btn.EnableMouse, btn, false)
   if btn.SetMouseClickEnabled then pcall(btn.SetMouseClickEnabled, btn, false) end
   if btn.SetMouseMotionEnabled then pcall(btn.SetMouseMotionEnabled, btn, false) end
