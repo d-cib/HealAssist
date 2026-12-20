@@ -112,7 +112,7 @@ local function newFrame(kind, name, parent, template)
     f.__refs = {}
     function f:SetFrameRef(l, fr) self.__refs[l] = fr end
     function f:GetFrameRef(l) return self.__refs[l] end
-    function f:WrapScript(fr, script, body) fr.__wraps = fr.__wraps or {}; fr.__wraps[script] = body; if script == "OnClick" then fr.__wrap = body end; fr.__owner = self end
+    function f:WrapScript(fr, script, body) fr.__wraps = fr.__wraps or {}; fr.__wraps[script] = body; if script == "OnClick" then fr.__clicks = fr.__clicks or {}; table.insert(fr.__clicks, body); fr.__wrap = fr.__wrap or body end; fr.__owner = self end
   end
   frames[#frames + 1] = f
   if name then _G[name] = f end
@@ -220,7 +220,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 43, "revision line registered")
+check(S.rev == 44, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -378,8 +378,12 @@ local function click(btnFrame, button)
   local env = setmetatable({ PlayerInCombat = function() return inCombat end, owner = btnFrame.__owner,
     IsShiftKeyDown = function() return mods.shift end, IsControlKeyDown = function() return mods.ctrl end, IsAltKeyDown = function() return mods.alt end,
     self = btnFrame, button = button }, { __index = _G })
-  local fn = assert(load(btnFrame.__wrap, "snippet", "t", env))
-  local ok, err = xpcall(fn, debug.traceback); if not ok then print(err) end
+  -- every wrapped OnClick, the newest first (as the game runs wrappers)
+  local list = btnFrame.__clicks or { btnFrame.__wrap }
+  for i = #list, 1, -1 do
+    local fn = assert(load(list[i], "snippet", "t", env))
+    local ok, err = xpcall(fn, debug.traceback); if not ok then print(err) end
+  end
 end
 check(b.__wrap ~= nil and b.__owner == _G.CC_HealAssistSecure, "OnClick wrapped by the secure handler")
 units.player.hp = 1000; units.party1.hp = 1000; units.party2.hp = 1000; units.party3.hp = 1000
@@ -1095,6 +1099,60 @@ do
   -- the magnifier never gets aura rows
   local mag = _G.CC_HealAssistMag
   check(not mag or (mag.haDebuffs == nil and mag.haHots == nil), "r43: no debuff / timer row on the magnifier")
+end
+-- r44: a click anywhere on a dead person's frame casts your revive (secure snippet, also in combat)
+do
+  local LK = S.db.global.healAssist.look
+  known[20610] = true; NAMES[20610] = "Ancestral Spirit"
+  local deadU = {}
+  SecureCmdOptionParse = function(txt)
+    local u = txt:match("^%[@([^,]+),dead%]")
+    return (u and deadU[u]) and "1" or "0"
+  end
+  inCombat = false; secretMode = false
+  local kb = kid("party1")
+  fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr["ha-res"] == "Ancestral Spirit", "r44: frames know your revive: " .. tostring(kb.__attr["ha-res"]))
+  check(kb.__clicks and #kb.__clicks >= 1, "r44: frame clicks wrapped for the revive")
+  local before1, before2 = kb.__attr.spell1, kb.__attr["shift-spell2"]
+  fire("PLAYER_REGEN_DISABLED"); inCombat = true
+  deadU.party1 = true
+  click(kb, "LeftButton")
+  check(kb.__attr.type1 == "spell" and kb.__attr.spell1 == "Ancestral Spirit", "r44: dead + left click = Ancestral Spirit (in combat)")
+  mods.shift = true; click(kb, "RightButton"); mods.shift = false
+  check(kb.__attr["shift-spell2"] == "Ancestral Spirit", "r44: dead + shift-right click = Ancestral Spirit too")
+  local z = kb.haZones and kb.haZones[1]
+  if z and z.__clicks then
+    z.GetParent = function() return kb end
+    click(z, "LeftButton")
+    check(z.__attr.spell1 == "Ancestral Spirit", "r44: a click on a rank zone of a dead person = revive")
+  end
+  click(kb, "hakey1")
+  check(kb.__attr["spell-hakey1"] == "Ancestral Spirit", "r44: a hover key on a dead person = revive")
+  deadU.party1 = nil
+  click(kb, "LeftButton")
+  check(kb.__attr.spell1 ~= "Ancestral Spirit" and kb.__attr["ha-deadclick"] == nil, "r44: alive again -> left click heals again: " .. tostring(kb.__attr.spell1))
+  -- shift+ctrl combo uses the game's prefix order
+  deadU.party1 = true
+  mods.shift, mods.ctrl = true, true; click(kb, "LeftButton"); mods.shift, mods.ctrl = false, false
+  check(kb.__attr["ctrl-shift-spell1"] == "Ancestral Spirit", "r44: a Ctrl+Shift click on a dead person = revive")
+  -- the addon rewrote the click while they were dead (a changed bind): no stale restore
+  click(kb, "LeftButton")
+  SAVED_OLD = kb.__attr["ha-sv-spell1"]
+  kb.__attr.type1, kb.__attr.spell1 = "spell", 10395
+  deadU.party1 = nil
+  local own = kb.__owner; local liveWas = own.__attr["ha-live"]; own.__attr["ha-live"] = nil   -- only the revive snippet here
+  click(kb, "LeftButton")
+  own.__attr["ha-live"] = liveWas
+  check(kb.__attr.spell1 == 10395 and kb.__attr["ha-sv-type1"] == nil,
+    "r44: a click the addon changed meanwhile isn't overwritten by the old one: " .. tostring(kb.__attr.spell1))
+  inCombat = false
+  LK.deadRes = false; fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr["ha-res"] == nil, "r44: switched off -> no revive on dead frames")
+  LK.deadRes = true; fire("PLAYER_REGEN_ENABLED")
+  known[20610] = nil; fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr["ha-res"] == nil, "r44: no revive learned -> clicks unchanged")
+  SecureCmdOptionParse = nil
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

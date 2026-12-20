@@ -13,6 +13,7 @@ S.Changelog = {
       "Raid mode: smaller frames in group columns when you're in a raid (or always, or never), with four ways to pick a rank that you can mix freely - three click areas (heavy, medium, light), hover a frame and press 1-5, a magnifier that pops up a full-size frame with all the rank zones, and letter badges (S, C, A, L) that say which click fits. Settings on the new Raid tab, and the heal-over-time icons get their own corner and size for raid frames.",
       "Role icons: a tank, healer or damage icon in the top-left corner of each frame (main tank / main assist in raids without roles), also where the game keeps roles hidden from addons. Switch it off on the Frames tab.",
       "Debuff icons: up to 3 debuffs in the bottom-left corner of each frame with the time left, each bordered in its type's colour (Magic blue, Curse purple, Poison green, Disease brown) - also in combat. On the Auras tab.",
+      "Click to revive: any click on a dead person's frame casts your revive (Ancestral Spirit, Resurrection, Redemption or Rebirth) - any button or modifier, also in combat. Switch it off on the Frames tab.",
     },
     changed = {
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",

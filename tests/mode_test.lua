@@ -89,7 +89,7 @@ local function newFrame(kind, name, parent, template)
     f.__refs = {}
     function f:SetFrameRef(l, fr) self.__refs[l] = fr end
     function f:GetFrameRef(l) return self.__refs[l] end
-    function f:WrapScript(fr, script, body) fr.__wraps = fr.__wraps or {}; fr.__wraps[script] = body; if script == "OnClick" then fr.__wrap = body end; fr.__owner = self end
+    function f:WrapScript(fr, script, body) fr.__wraps = fr.__wraps or {}; fr.__wraps[script] = body; if script == "OnClick" then fr.__clicks = fr.__clicks or {}; table.insert(fr.__clicks, body); fr.__wrap = fr.__wrap or body end; fr.__owner = self end
   end
   frames[#frames + 1] = f
   if name then _G[name] = f end

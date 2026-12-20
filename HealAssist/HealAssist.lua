@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 43
+local REV = 44
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -207,7 +207,7 @@ local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
   locked = true, marks = true, markNums = false, badge = false, combatBadge = false,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
-  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3,
+  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3, deadRes = true,
 }
 
 local function defaultBinds(cls)
@@ -945,6 +945,55 @@ local LEAVE = [=[
   local mag = owner:GetFrameRef("ha-mag")
   if mag and mag:IsShown() and not mag:IsUnderMouse(true) then mag:Hide() end
 ]=]
+-- a click on a dead person's frame (any button, any modifier, a hover key, any zone) casts your revive.
+-- Runs as secure code before the click, so it also works in combat. It swaps the attribute this click
+-- reads for the revive and remembers the old one; the first click after they're back restores it.
+local RES = [=[
+  local f = self
+  if self:GetAttribute("ha-zone") then f = self:GetParent() end
+  local res = f:GetAttribute("ha-res")
+  local u = self:GetAttribute("unit") or f:GetAttribute("unit")
+  local dead = false
+  if res and u then
+    dead = SecureCmdOptionParse("[@" .. u .. ",dead] 1; 0") == "1"
+  end
+  local btn = (button == "LeftButton" and "1") or (button == "RightButton" and "2") or (button == "MiddleButton" and "3")
+    or (button == "Button4" and "4") or (button == "Button5" and "5")
+  local mod = ""
+  if btn then
+    -- the game's own prefix order (alt-ctrl-shift-), so modifier combos are covered too
+    mod = (IsAltKeyDown() and "alt-" or "") .. (IsControlKeyDown() and "ctrl-" or "") .. (IsShiftKeyDown() and "shift-" or "")
+  elseif button == "hakey1" or button == "hakey2" or button == "hakey3" or button == "hakey4" or button == "hakey5" then
+    btn = "-" .. button                         -- raid hover key
+  else
+    return
+  end
+  local tk, sk = mod .. "type" .. btn, mod .. "spell" .. btn
+  if dead then
+    self:SetAttribute("ha-deadclick", true)
+    if self:GetAttribute("ha-sv-" .. tk) == nil then
+      self:SetAttribute("ha-sv-" .. tk, self:GetAttribute(tk) or "!")
+      self:SetAttribute("ha-sv-" .. sk, self:GetAttribute(sk) or "!")
+    end
+    self:SetAttribute(tk, "spell")
+    self:SetAttribute(sk, res)
+  else
+    self:SetAttribute("ha-deadclick", nil)
+    local st = self:GetAttribute("ha-sv-" .. tk)
+    if st ~= nil then
+      -- put the old click back only if the revive is still in place (out of combat the addon rewrites
+      -- the clicks itself, maybe with a changed bind - then that newer value stays)
+      if self:GetAttribute(sk) == res then
+        local ss = self:GetAttribute("ha-sv-" .. sk)
+        self:SetAttribute(tk, st ~= "!" and st or nil)
+        self:SetAttribute(sk, ss ~= "!" and ss or nil)
+      end
+      self:SetAttribute("ha-sv-" .. tk, nil)
+      self:SetAttribute("ha-sv-" .. sk, nil)
+    end
+  end
+]=]
+RAID.RES = RES
 local HIDE = [=[
   self:ClearBindings()
   local mag = owner:GetFrameRef("ha-mag")
@@ -958,8 +1007,23 @@ function RAID.wrap(f)
   local ok, err = pcall(sec.WrapScript, sec, f, "OnEnter", ENTER)
   if ok then ok, err = pcall(sec.WrapScript, sec, f, "OnLeave", LEAVE) end
   if ok then ok, err = pcall(sec.WrapScript, sec, f, "OnHide", HIDE) end
+  if ok then ok, err = pcall(sec.WrapScript, sec, f, "OnClick", RES) end   -- dead person: click = revive
   if ok and f:GetName() and not f.haMag and not f:GetAttribute("ha-zone") then sec:SetFrameRef("ha-src-" .. f:GetName(), f) end
   if not ok then RAID.wrapWhy = tostring(err) end
+end
+-- your class's revive (any rank you know; cast by name = your highest rank)
+local REVIVE = {
+  SHAMAN = { 2008, 20609, 20610, 20776, 20777 },     -- Ancestral Spirit
+  PRIEST = { 2006, 2010, 10880, 10881, 20770 },      -- Resurrection
+  PALADIN = { 7328, 10322, 10324, 20772, 20773 },    -- Redemption
+  DRUID = { 20484, 20739, 20742, 20747, 20748 },     -- Rebirth (also in combat)
+}
+function RAID.revive()
+  if not L().deadRes then return nil end
+  for _, id in ipairs(REVIVE[myClass()] or {}) do
+    if knownID(id) then return spellName(id) end
+  end
+  return nil
 end
 -- the magnifier's size / side / on-off (out of combat)
 function RAID.layoutMag()
@@ -1180,6 +1244,7 @@ local function updateClicks(b, forCombat)
     end
   end
   setAttr(b, "ha-raid", RAID.frame(b) or nil)
+  setAttr(b, "ha-res", RAID.revive())
   RAID.keyAttrs(b, u, forCombat)
   if S.HealAssistZones then S.HealAssistZones(b) end
   if b.haMag then return end           -- the magnifier changes person in combat: no fixed-unit parts
@@ -1329,6 +1394,7 @@ end
 ---------------------------------------------------------------------------
 local secure
 local LIVE_SNIPPET = [=[
+  if self:GetAttribute("ha-deadclick") then return end      -- a dead person's click casts the revive (RES snippet)
   if not owner:GetAttribute("ha-live") then return end
   if not PlayerInCombat() and not self:GetAttribute("ha-blind") then return end
   local btn = (button == "LeftButton" and 1) or (button == "RightButton" and 2) or (button == "MiddleButton" and 3) or (button == "Button4" and 4) or (button == "Button5" and 5)
@@ -3670,6 +3736,9 @@ local function buildLook(p)
   p.checks = {}
   p.checks.on = chk("Show the HealAssist frames", "on", nil, function(v) if v and not anchor then if combat() then S:Print("HealAssist: the frames appear after combat.") else buildFrames() end end end)
   p.checks.locked = chk("Lock the frames", "locked", "Unlocked: a bar above the frames lets you drag them (and your own frame shows even when solo).")
+  p.checks.deadRes = UI:Check(p, "Click a dead person to revive", L().deadRes, function(v) L().deadRes = v; refreshAll() end,
+    "Any click on a dead person's frame casts your revive (Ancestral Spirit, Resurrection, Redemption or Rebirth) - any button, any modifier, also in combat.")
+  p.checks.deadRes:SetPoint("TOPLEFT", 300, y + 26)
   p.checks.solo = chk("Show my own frame when I'm not in a group", "solo")
   p.checks.selfTest = chk("Test frame for me (always shown, also in a group)", "selfTest",
     "An extra frame for yourself, left of the group, marked TEST - heal yourself to try your clicks and ranks. " .. CMD .. " test")
