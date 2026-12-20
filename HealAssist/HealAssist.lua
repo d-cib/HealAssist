@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 41
+local REV = 42
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -205,7 +205,7 @@ local function bindShort(mod, btn) return MODLABEL[mod] .. BTNSHORT[btn] end
 
 local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
-  locked = true, marks = true, markNums = false, badge = true, combatBadge = true,
+  locked = true, marks = true, markNums = false, badge = false, combatBadge = false,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
   dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16,
 }
@@ -256,6 +256,8 @@ local function store()
   h.look = type(h.look) == "table" and h.look or {}
   for k, v in pairs(LOOK) do if h.look[k] == nil then h.look[k] = v end end
   if not h.look.cleanV1 then h.look.cleanV1 = true; h.look.markNums = false end   -- r7: rank numbers off (too busy)
+  -- r42: the R# rank badge is gone (user: it doesn't work in combat anyway); raid letter badges stay
+  if not h.look.badgeV2 then h.look.badgeV2 = true; h.look.badge = false; h.look.combatBadge = false end
   if not h.look.roleV2 then h.look.roleV2 = true; if h.look.roleSize == 12 then h.look.roleSize = 16 end end   -- r40: bigger role icons
   h.classes = type(h.classes) == "table" and h.classes or {}
   return h
@@ -2232,7 +2234,7 @@ paintBadges = function(b, u, key, show)
   local l = L()
   if not combat() then
     detectScale()
-    if key and l.combatBadge and curveState.ok == nil then buildCurves(key) end   -- builds + checks the curves before the fight
+    if key and (l.combatBadge or RAID.cfg().badges) and curveState.ok == nil then buildCurves(key) end   -- builds + checks the curves before the fight
   end
   local letters = b.haLetters
   local list = ((l.combatBadge or letters) and key and show) and buildCurves(key) or nil
@@ -2467,7 +2469,7 @@ local function paintTest(b, i)
   local key, rk = fakeResolve(i)
   local t = badgeFor(key, rk)
   if raidT and RAID.cfg().badges and key and rk then t = RAID.short((comboFor(key, rk))) or t end
-  b.badge:SetShown(l.badge and t ~= nil)
+  b.badge:SetShown((l.badge or (raidT and RAID.cfg().badges)) and t ~= nil)
   b.badgeBg:SetShown(b.badge:IsShown())
   if t then b.badge:SetText((t:sub(1, 1) == "R" and "|cffffd100" or "|cff66ddff") .. t .. "|r") end
   b.fakeKey, b.fakeRank = key, rk
@@ -2919,7 +2921,7 @@ function S.HealAssistLadder(key)
   if not combat() then for _, x in ipairs(kids) do x.haMarkSig = nil; x.haZonePre = nil; updateClicks(x) end end
   local c = CL().combat
   local fb = (c == "mid" and R.list[ceil(n / 2)]) or (c == "low" and R.list[1]) or R.max
-  S:Print(string.format("HealAssist rank ladder for %s: Shift-Left = Rank %d, Ctrl-Left = Rank %d, Alt-Left = Rank %d, Left = exact rank out of combat / Rank %d in combat. The badge shows which click to press.",
+  S:Print(string.format("HealAssist rank ladder for %s: Shift-Left = Rank %d, Ctrl-Left = Rank %d, Alt-Left = Rank %d, Left = exact rank out of combat / Rank %d in combat. The rank marks on the bar show where each step starts (raid frames: letter badges, Raid tab).",
     sname(key), at(0.25), at(0.5), at(0.75), fb))
   if S.RefreshHealAssist then S:RefreshHealAssist() end
 end
@@ -3200,7 +3202,7 @@ local function buildClicks(p)
   note:SetPoint("TOPLEFT", 14, yb); note:SetWidth(W - 28); note:SetJustifyH("LEFT")
   local lad = UI:Button(p, "Rank ladder", 120, 22, function()
     UI:Confirm("Set Shift / Ctrl / Alt + left click to three ranks of your main heal, for picking the rank in combat?\n(Your current Shift / Ctrl / Alt + left clicks are replaced.)", function() S.HealAssistLadder() end, "Set")
-  end, "In combat the game won't let a click change rank by itself. This binds three ranks to Shift / Ctrl / Alt + left click; the badge on each frame shows which click fits the health right now.")
+  end, "In combat the game won't let a click change rank by itself. This binds three ranks to Shift / Ctrl / Alt + left click; the rank marks show where each step starts (raid frames can show S / C / A letters - Raid tab).")
   lad:SetPoint("BOTTOMRIGHT", -140, 14)
   local cus = UI:Button(p, "Your spells...", 120, 22, function() S:ShowHealAssistSpells() end,
     "Add any spell (any class) to use in these click menus - by name, spell ID or dragged from your spellbook.")
@@ -3578,8 +3580,6 @@ local function buildLook(p)
   p.checks.roles:SetPoint("TOPLEFT", 300, y + 26)
   p.checks.marks = chk("Rank marks on the health bar", "marks", "A small tick on the top edge where each rank's step starts: once the bar ends left of a tick, that rank is earned.")
   p.checks.markNums = chk("Rank numbers under the marks", "markNums")
-  p.checks.badge = chk("Rank badge (what a left click casts) out of combat", "badge")
-  p.checks.combatBadge = chk("Rank badge in combat (where the game supports it)", "combatBadge")
   p.checks.rangeFade = chk("Fade people out of range", "rangeFade")
   y = y - 6
   local function sld(label, key, lo, hi, step, fmt)
@@ -3606,7 +3606,7 @@ local function buildLook(p)
   p.htext:SetPoint("TOPLEFT", 152, y); y = y - 30
   p.status = UI:Text(p, "", "small"); p.status:SetPoint("TOPLEFT", 16, y); p.status:SetWidth(W - 32); p.status:SetJustifyH("LEFT")
   p.test = UI:PrimaryButton(p, "Test mode", 130, 24, function() S.HealAssistTest() end,
-    "A made-up group whose health changes on its own: watch the rank badges, marks and text follow your settings live. Left-click a test frame to heal it with the shown rank, right-click to hit it.")
+    "A made-up group whose health changes on its own: watch the marks and text follow your settings live. Left-click a test frame to heal it with the shown rank, right-click to hit it.")
   p.test:SetPoint("BOTTOMLEFT", 14, 14)
   local sz = UI:Text(p, "Group size:", "small"); sz:SetPoint("LEFT", p.test, "RIGHT", 14, 0)
   p.tsize = UI:Dropdown(p, 90, { { value = 5, text = "5" }, { value = 10, text = "10" }, { value = 25, text = "25" }, { value = 40, text = "40" } }, 5,
@@ -3617,8 +3617,7 @@ local function buildLook(p)
     for k, s in pairs(self.sliders) do s:SetValue(L()[k]) end
     self.orient:SetValue(L().orient); self.htext:SetValue(L().healthText)
     self.test:SetText(test.on and "Stop test mode" or "Test mode"); self.tsize:SetValue(test.size)
-    local cs = curveState.ok
-    self.status:SetText("|cffaaaaaaIn-combat rank badge: " .. (cs == true and "|cff55ff55working|r" or cs == false and "|cffff7777not supported by the game - the rank marks still work|r" or "|cffffd100not checked yet (shows after your first look at a hurt frame)|r") .. "|r")
+    self.status:SetText("")
   end
 end
 

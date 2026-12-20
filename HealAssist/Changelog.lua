@@ -15,6 +15,7 @@ S.Changelog = {
     },
     changed = {
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",
+      "The rank badge (R#) on the frames is gone - the game hides health in combat, so it couldn't follow there. The rank marks on the bar stay, and raid frames can still show letter badges.",
     },
   },
   { v = "1.0.1",

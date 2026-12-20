@@ -218,7 +218,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 41, "revision line registered")
+check(S.rev == 42, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -330,6 +330,11 @@ function UnitHealthPercent(u, pred, curve)
   if secretMode then return SECRET end
   return v
 end
+-- r42: the R# badge is off for everyone (removed from the settings); the old badge code still runs when
+-- switched on by hand, so these older checks turn it on for themselves
+local r42Defaults = S.db.global.healAssist.look.badge == false and S.db.global.healAssist.look.combatBadge == false and S.db.global.healAssist.look.badgeV2
+check(r42Defaults, "r42: rank badge off (and an old 'on' setting switched off once)")
+S.db.global.healAssist.look.badge = true; S.db.global.healAssist.look.combatBadge = true
 units.party1.hp = 870
 local okT, errT = S.HealAssistTick()
 check(okT, "tick out of combat " .. tostring(errT))
@@ -1046,6 +1051,13 @@ do
   local rep2 = S.db.global.healAssist.report
   check(okE and table.concat(rep2.lines, "\n"):find("report stopped"), "r36: an error inside the check is caught and the lines so far are still saved")
   check(okR and txt:find("Riptide") and txt:find("watched"), "r35: /heal hots lists your HoT on the target and that it's watched" .. (okR and "" or (": " .. tostring(errR))))
+end
+do
+  S.db.global.healAssist.look.badge = false; S.db.global.healAssist.look.combatBadge = false
+  inCombat = false; secretMode = false
+  local kb = kid("party1"); kb.__shown = true
+  fire("PLAYER_REGEN_ENABLED"); S.HealAssistTick()
+  check(not kb.badge.__shown and not kb.badgeBg.__shown, "r42: no R# badge on the frames")
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)
