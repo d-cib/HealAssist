@@ -218,7 +218,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 39, "revision line registered")
+check(S.rev == 40, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -899,6 +899,7 @@ do
   UnitGroupRolesAssigned = function(u) return roles[u] or "NONE" end
   fire("PLAYER_REGEN_ENABLED"); S.HealAssistTick()
   check(rk.roleIcon and rk.roleIcon.__shown and rk.haRoleK == "TANK", "roles: tank icon in the top left")
+  check(LK.roleSize == 16 and LK.roleV2, "r40: role icons are 16 px (an old 12 px setting moved up once)")
   check(rk.haNameInset == LK.roleSize + 4, "roles: the name keeps clear of the icon (inset " .. tostring(rk.haNameInset) .. ")")
   roles.party1 = "HEALER"; S.HealAssistTick()
   check(rk.haRoleK == "TANK", "roles: read once and kept until the group changes (no lookups every tick)")
@@ -926,10 +927,10 @@ do
   LK.hotPos = "TOPLEFT"
   rk.haHots, rk.haHotsSig, rk.haHotsBy, rk.haHotsP = nil, nil, nil, nil
   S.HealAssistAuraWatch(rk)
-  check(rk.haHotsSig and rk.haHotsSig:find("TOPLEFT%+12"), "roles: HoT row in the top left sits after the icon: " .. tostring(rk.haHotsSig))
+  check(rk.haHotsSig and rk.haHotsSig:find("TOPLEFT%+16"), "roles: HoT row in the top left sits after the icon: " .. tostring(rk.haHotsSig))
   LK.hotMax = 6; S.HealAssistAuraWatch(rk)
   local nIc = rk.haHots.__gmax
-  check(2 + 12 + 2 + nIc * (LK.hotSize + 2) <= rk.hp.__w + 2, "roles: HoT icons after the role icon still fit the bar (" .. nIc .. ")")
+  check(2 + 16 + 2 + nIc * (LK.hotSize + 2) <= rk.hp.__w + 2, "roles: HoT icons after the role icon still fit the bar (" .. nIc .. ")")
   LK.hotMax = 3; S.HealAssistAuraWatch(rk)
   LK.roles = false; S.HealAssistTick(); S.HealAssistAuraWatch(rk)
   check(not rk.roleIcon.__shown and rk.haNameInset == 5 and rk.haHotsSig:find("TOPLEFT%+0"), "roles off: icon gone, name and HoT row back in the corner")

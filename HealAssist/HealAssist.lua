@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 39
+local REV = 40
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -207,7 +207,7 @@ local LOOK = {
   on = true, solo = true, w = 92, h = 40, perCol = 5, spacing = 4, scale = 1, orient = "cols",
   locked = true, marks = true, markNums = false, badge = true, combatBadge = true,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
-  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 12,
+  dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16,
 }
 
 local function defaultBinds(cls)
@@ -256,6 +256,7 @@ local function store()
   h.look = type(h.look) == "table" and h.look or {}
   for k, v in pairs(LOOK) do if h.look[k] == nil then h.look[k] = v end end
   if not h.look.cleanV1 then h.look.cleanV1 = true; h.look.markNums = false end   -- r7: rank numbers off (too busy)
+  if not h.look.roleV2 then h.look.roleV2 = true; if h.look.roleSize == 12 then h.look.roleSize = 16 end end   -- r40: bigger role icons
   h.classes = type(h.classes) == "table" and h.classes or {}
   return h
 end
@@ -1041,7 +1042,7 @@ end
 function RAID.roleSize(b)
   local l = L()
   if not l.roles then return 0 end
-  return max(8, min(tonumber(l.roleSize) or 12, floor((b:GetHeight() or 36) - 6)))
+  return max(8, min(tonumber(l.roleSize) or 16, floor((b:GetHeight() or 36) - 6)))
 end
 -- a hidden role: Blizzard's own unit-frame code paints it (as EllesmereUI does on Forever)
 local SECRET_MAP = { TANK = "UI-LFG-RoleIcon-Tank", HEALER = "UI-LFG-RoleIcon-Healer", DAMAGER = "UI-LFG-RoleIcon-DPS", VEHICLE = "" }
@@ -3572,15 +3573,18 @@ local function buildLook(p)
     spacing = sld("Spacing", "spacing", 0, 20, 1), scale = sld("Scale", "scale", 0.5, 2, 0.05, function(v) return string.format("%.2f", v) end),
     rangeAlpha = sld("Out of range opacity", "rangeAlpha", 0.1, 1, 0.05, function(v) return floor(v * 100 + 0.5) .. "%" end),
   }
+  -- role icon size: the heal-over-time row in the top left moves with it, so its frames are refreshed too
+  p.sliders.roleSize = UI:Slider(p, W - 40, "Role icon size", 8, 28, 1, L().roleSize, function(v) L().roleSize = v; applyLayout(); refreshAll(); if test.on then placeTest() end end)
+  p.sliders.roleSize:SetPoint("TOPLEFT", 16, y); y = y - 28
   local ol = UI:Text(p, "Layout:", "small"); ol:SetPoint("TOPLEFT", 16, y - 5)
   p.orient = UI:Dropdown(p, 220, { { value = "cols", text = "Columns (party goes down)" }, { value = "rows", text = "Rows (party goes across)" } }, L().orient,
     function(v) L().orient = v; applyLayout() end)
-  p.orient:SetPoint("TOPLEFT", 152, y); y = y - 32
+  p.orient:SetPoint("TOPLEFT", 152, y); y = y - 30
   local hl = UI:Text(p, "Health text:", "small"); hl:SetPoint("TOPLEFT", 16, y - 5)
   p.htext = UI:Dropdown(p, 220, { { value = "percent", text = "Percent (87%)" }, { value = "deficit", text = "Missing (-1.2k)" },
     { value = "current", text = "Current health" }, { value = "none", text = "None" } }, L().healthText,
     function(v) L().healthText = v end)
-  p.htext:SetPoint("TOPLEFT", 152, y); y = y - 34
+  p.htext:SetPoint("TOPLEFT", 152, y); y = y - 30
   p.status = UI:Text(p, "", "small"); p.status:SetPoint("TOPLEFT", 16, y); p.status:SetWidth(W - 32); p.status:SetJustifyH("LEFT")
   p.test = UI:PrimaryButton(p, "Test mode", 130, 24, function() S.HealAssistTest() end,
     "A made-up group whose health changes on its own: watch the rank badges, marks and text follow your settings live. Left-click a test frame to heal it with the shown rank, right-click to hit it.")
