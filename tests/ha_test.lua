@@ -183,7 +183,8 @@ local listeners, events, commands = {}, {}, {}
 function S:On(e, fn) events[e] = events[e] or {}; table.insert(events[e], fn) end
 function S:Listen(m, fn) listeners[m] = listeners[m] or {}; table.insert(listeners[m], fn) end
 function S:AddCommand(c, a, d, fn) commands[c] = fn end
-function S:Print(m) print("[CC] " .. tostring(m)) end
+S.printed = {}
+function S:Print(m) S.printed[#S.printed + 1] = tostring(m); print("[CC] " .. tostring(m)) end
 function S.Trim(s) return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", "")) end
 function S:ModuleRev(n, r) S.rev = r end
 local function fire(e, ...) for _, fn in ipairs(events[e] or {}) do local ok, err = xpcall(fn, debug.traceback, e, ...); if not ok then error(err) end end end
@@ -220,7 +221,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 44, "revision line registered")
+check(S.rev == 45, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -262,7 +263,7 @@ check(b.__attr.type2 == "spell" and b.__attr.spell2 == 8008, "right smart LHW 14
 check(b.__attr["shift-spell1"] == 939, "shift-left max HW -> 939")
 check(b.__attr["ctrl-type1"] == "target", "ctrl-left target")
 check(b.__attr["ctrl-type2"] == "togglemenu", "ctrl-right menu")
-check(b.__attr["alt-type1"] == "none", "unbound alt-left does nothing")
+check(b.__attr["alt-type1"] == "target", "r45: alt-left is reserved for target")
 
 -- cluster: tank, player and rogue hurt 20%, far one hurt too but out of jump range
 units.player.hp = 800; units.party1.hp = 790; units.party2.hp = 780; units.party3.hp = 500
@@ -565,15 +566,15 @@ end
 inCombat = false; secretMode = false
 commands.heal("ladder")
 local bd = S.db.global.healAssist.classes.SHAMAN.binds
-check(bd["shift|1"].rank == 2 and bd["ctrl|1"].rank == 3 and bd["alt|1"].rank == 4 and bd["|1"].kind == "smart", "ladder over 5 known HW ranks: 2 / 3 / 4, left smart")
+check(bd["shift|1"].rank == 2 and bd["ctrl|1"].rank == 4 and bd["alt|1"].kind == "target" and bd["|1"].kind == "smart", "ladder over 5 known HW ranks: 2 / 4, alt-left stays target, left smart")
 fire("PLAYER_REGEN_ENABLED")
-check(b.__attr["shift-spell1"] == 332 and b.__attr["alt-spell1"] == 913, "ladder clicks bound")
+check(b.__attr["shift-spell1"] == 332 and b.__attr["ctrl-spell1"] == 913 and b.__attr["alt-type1"] == "target", "ladder clicks bound")
 fire("PLAYER_REGEN_DISABLED"); inCombat = true
 units.party1.hp = 860; fire("UNIT_HEALTH", "party1"); S.HealAssistTick()
 local shown = {}
 for _, fsx in ipairs(b.cbadges) do if fsx.__shown then shown[#shown + 1] = fsx.__text end end
 local all = table.concat((function() local t = {} for _, fsx in ipairs(b.cbadges) do t[#t + 1] = fsx.__text end return t end)(), " | ")
-check(all:find("Shift%-L|r |cffffd100R2") and all:find("Alt%-L|r |cffffd100R4") and all:find("|cffffffffL|r |cffffd100R5"), "combat badges name the click + rank: " .. all)
+check(all:find("Shift%-L|r |cffffd100R2") and all:find("Ctrl%-L|r |cffffd100R4") and not all:find("Alt%-L") and all:find("|cffffffffL|r |cffffd100R5"), "combat badges name the click + rank: " .. all)
 inCombat = false
 -- rank zones on the bar
 S.db.global.healAssist.classes.SHAMAN.spells.HW = nil
@@ -1136,6 +1137,14 @@ do
   deadU.party1 = true
   mods.shift, mods.ctrl = true, true; click(kb, "LeftButton"); mods.shift, mods.ctrl = false, false
   check(kb.__attr["ctrl-shift-spell1"] == "Ancestral Spirit", "r44: a Ctrl+Shift click on a dead person = revive")
+  -- r45: Alt + left click is reserved for target - also on a dead person (no revive)
+  mods.alt = true; click(kb, "LeftButton"); mods.alt = false
+  check(kb.__attr["alt-type1"] == "target" and kb.__attr["alt-spell1"] ~= "Ancestral Spirit" and kb.__attr["ha-sv-alt-type1"] == nil,
+    "r45: dead + alt-left = target, not revive: " .. tostring(kb.__attr["alt-type1"]) .. " / " .. tostring(kb.__attr["alt-spell1"]))
+  mods.alt, mods.ctrl = true, true; click(kb, "LeftButton"); mods.alt, mods.ctrl = false, false
+  check(kb.__attr["alt-ctrl-spell1"] == "Ancestral Spirit", "r45: alt+ctrl-left on a dead person still revives (only plain alt-left is reserved)")
+  mods.alt = true; click(kb, "RightButton"); mods.alt = false
+  check(kb.__attr["alt-spell2"] == "Ancestral Spirit", "r45: alt-right on a dead person still revives")
   -- the addon rewrote the click while they were dead (a changed bind): no stale restore
   click(kb, "LeftButton")
   SAVED_OLD = kb.__attr["ha-sv-spell1"]
@@ -1153,6 +1162,30 @@ do
   known[20610] = nil; fire("PLAYER_REGEN_ENABLED")
   check(kb.__attr["ha-res"] == nil, "r44: no revive learned -> clicks unchanged")
   SecureCmdOptionParse = nil
+end
+-- r45: Alt + left click always targets: a saved heal on it is replaced, defaults and resets keep it, the Clicks tab shows it fixed
+do
+  inCombat = false
+  local cb = S.db.global.healAssist.classes.SHAMAN.binds
+  cb["alt|1"] = { kind = "smart", key = "HW" }
+  local np = #S.printed
+  fire("PLAYER_REGEN_ENABLED")
+  local kb = kid("party1")
+  local said = 0
+  for i = np + 1, #S.printed do if tostring(S.printed[i]):find("Alt %+ left click now always targets") and tostring(S.printed[i]):find((S.HA_CMD or "/ccenter heal") .. " ladder", 1, true) then said = said + 1 end end
+  check(said == 1, "r45: replacing an old alt-left click says so once (" .. said .. ")")
+  local z = kb.haZones and kb.haZones[1]
+  check(z and z.__attr["alt-type1"] == "target", "r45: rank zones copy alt-left = target")
+  check(S.db.global.healAssist.classes.SHAMAN.binds["alt|1"].kind == "target" and kb.__attr["alt-type1"] == "target",
+    "r45: a saved alt-left heal becomes target: " .. tostring(kb.__attr["alt-type1"]))
+  S.db.global.healAssist.classes.SHAMAN.binds = nil
+  fire("PLAYER_REGEN_ENABLED")
+  check(S.db.global.healAssist.classes.SHAMAN.binds["alt|1"].kind == "target", "r45: class defaults bind alt-left to target")
+  local cp = win.pages[1]
+  local row
+  for _, r in ipairs(cp.rows) do if r.key == "alt|1" then row = r end end
+  check(row and row.fixed ~= nil and not row.kind.__shown, "r45: Clicks tab shows alt-left as a fixed Target row")
+  row:Refresh(); check(not row.kind.__shown, "r45: refresh keeps the alt-left menus hidden")
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

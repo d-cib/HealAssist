@@ -6,10 +6,10 @@ HealAssist is also built into [Command Center](https://github.com/foreverfraddon
 
 ## Features
 - One frame per group member (party and raid), plus an optional frame for yourself. Health text stays live in combat.
-- **Click casting:** every mouse button with Shift, Ctrl or Alt can be bound. A click can cast a smart heal, a fixed rank, the max rank, an auto group heal, target the person or open their menu.
+- **Click casting:** every mouse button with Shift, Ctrl or Alt can be bound, except Alt + left click, which always targets the person. A click can cast a smart heal, a fixed rank, the max rank, an auto group heal, target the person or open their menu.
 - **Rank gauging:** each spell has steps, set by dragging pins on a bar. For example, missing 5% casts Rank 1, 10% Rank 2 and 15% Rank 3.
 - **Rank zones:** the health bar is split into click areas, and each area casts the rank for the health shown there. This works in combat. WoW Forever hides exact health from addons, so a single click can't pick the rank on its own.
-- **Rank ladder:** Shift, Ctrl and Alt are set to three ranks. Badges on the frames show which click fits the health you see.
+- **Rank ladder:** Shift and Ctrl + left click are set to two ranks, and plain left click casts your top rank in combat. Letter badges on raid frames show which click fits the health you see.
 - **Group heals:** Chain Heal and Prayer of Healing are used when the people around the target are hurt too.
 - **Cure buttons:** there is one button per cure your class knows, stacked beside each bar.
 - **Debuff colours:** the bar takes the debuff's colour, the type is written on it, and the cure button that fits lights up. The game draws these through its aura containers, so they work in combat.

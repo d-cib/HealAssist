@@ -1,7 +1,7 @@
 -- HealAssist: HealBot-style healing frames with click casting and rank gauging.
 --   * one frame per group member (party and raid), click a frame to heal that person
 --   * every mouse button + Shift / Ctrl / Alt can be bound: a smart heal, a fixed
---     rank, the max rank, target, or the unit menu
+--     rank, the max rank, target, or the unit menu (Alt + left click always targets)
 --   * rank gauging: a smart click picks the spell rank from how much health the
 --     person is missing (e.g. 5% -> Rank 1, 10% -> Rank 2, 15% -> Rank 3 ...), with
 --     your own steps per spell
@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 44
+local REV = 45
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -201,6 +201,9 @@ local BTNLABEL = { "Left", "Right", "Middle", "Button 4", "Button 5" }
 local BTNSHORT = { "L", "R", "M", "B4", "B5" }
 local function bindKey(mod, btn) return mod .. "|" .. btn end
 local function bindLabel(mod, btn) return MODLABEL[mod] .. BTNLABEL[btn] end
+-- r45: Alt + left click always targets the person (user: "Reserve alt left click to target the player").
+-- Not rebindable, the rank ladder leaves it alone and a click on a dead person still targets them.
+local RESERVED = { ["alt|1"] = "target" }
 local function bindShort(mod, btn) return MODLABEL[mod] .. BTNSHORT[btn] end
 
 local LOOK = {
@@ -234,13 +237,14 @@ local function defaultBinds(cls)
     end
   end
   b["ctrl|1"] = { kind = "target" }; b["ctrl|2"] = { kind = "menu" }
+  for k, kind in pairs(RESERVED) do b[k] = { kind = kind } end
   return b
 end
 -- the defaults before cure mode existed (no-heal classes): only target / menu clicks
 local function oldPlainBinds(binds)
   local n = 0
   for k, v in pairs(binds) do
-    if type(v) == "table" and v.kind ~= "none" then
+    if type(v) == "table" and v.kind ~= "none" and not RESERVED[k] then
       n = n + 1
       local want = (k == "|1" or k == "ctrl|1") and "target" or ((k == "|2" or k == "ctrl|2") and "menu" or nil)
       if v.kind ~= want then return false end
@@ -275,6 +279,16 @@ local function CL()
     c.cureV1 = true
     local d = S.HEALASSIST_DISPELS
     if d and d[cls] and #classKeys() == 0 and oldPlainBinds(c.binds) then c.binds = defaultBinds(cls) end
+  end
+  for k, kind in pairs(RESERVED) do
+    local x = c.binds[k]
+    if type(x) ~= "table" or x.kind ~= kind then
+      -- a click of the player's own (an old rank ladder step, a heal) gets replaced: say so once
+      if type(x) == "table" and x.kind and x.kind ~= "none" and S.Print then
+        S:Print("HealAssist: Alt + left click now always targets - your old Alt-Left click was replaced. Run " .. CMD .. " ladder again if you used the rank ladder.")
+      end
+      c.binds[k] = { kind = kind }
+    end
   end
   c.spells = type(c.spells) == "table" and c.spells or {}
   c.group = type(c.group) == "table" and c.group or {}
@@ -789,7 +803,7 @@ end
 --   mag     magnifier: hovering a small frame pops up a full-size frame beside it with the
 --           normal rank zones and badges; click on the big one (secure snippet, works in combat)
 --   badges  a letter on the frame says which modifier click fits their missing health
---           (S = Shift, C = Ctrl, A = Alt, L = plain left click), drawn from the game's health
+--           (S = Shift, C = Ctrl, L = plain left click; Alt + left click always targets), drawn from the game's health
 -- When: in a raid group (default), always, or never. The heal-over-time icons have their own
 -- corner and size for raid frames.
 ---------------------------------------------------------------------------
@@ -968,6 +982,8 @@ local RES = [=[
   else
     return
   end
+  -- Alt + left click is reserved for targeting: it targets a dead person too (no revive)
+  if btn == "1" and mod == "alt-" then self:SetAttribute("ha-deadclick", nil) return end
   local tk, sk = mod .. "type" .. btn, mod .. "spell" .. btn
   if dead then
     self:SetAttribute("ha-deadclick", true)
@@ -2397,7 +2413,7 @@ paintBadges = function(b, u, key, show)
       end
       local combo, castR = comboFor(key, cv.r)
       if letters then
-        -- raid letter badge: just which click (S / C / A / L) - the rank is in the click
+        -- raid letter badge: just which click (S / C / L) - the rank is in the click
         fs:SetText("|cffffffff" .. (RAID.short(combo) or ("R" .. cv.r)) .. "|r")
       elseif combo then
         -- what to press for this health: the click and the rank it casts
@@ -3068,8 +3084,9 @@ S:Listen("LOGIN", function()
   else buildFrames() end
 end)
 
--- In-combat rank ladder: Shift / Ctrl / Alt + left click get three ranks spread over what
--- you know; left click stays smart (exact rank out of combat, your fallback rank in combat).
+-- In-combat rank ladder: Shift / Ctrl + left click get two ranks spread over what you know
+-- (Alt + left click is reserved for targeting since r45); left click stays smart (exact rank
+-- out of combat, your fallback rank in combat - the top rank by default).
 -- The badge then shows which click to press for the health you see.
 function S.HealAssistLadder(key)
   key = key or primaryKey()
@@ -3079,15 +3096,14 @@ function S.HealAssistLadder(key)
   local function at(f) return L0[max(1, min(n, ceil(n * f)))] end
   local b = CL().binds
   b["|1"] = { kind = "smart", key = key }
-  b["shift|1"] = { kind = "rank", key = key, rank = at(0.25) }
-  b["ctrl|1"] = { kind = "rank", key = key, rank = at(0.5) }
-  b["alt|1"] = { kind = "rank", key = key, rank = at(0.75) }
+  b["shift|1"] = { kind = "rank", key = key, rank = at(1 / 3) }
+  b["ctrl|1"] = { kind = "rank", key = key, rank = at(2 / 3) }
   if CL().combat == "keep" then CL().combat = "max" end
   if not combat() then for _, x in ipairs(kids) do x.haMarkSig = nil; x.haZonePre = nil; updateClicks(x) end end
   local c = CL().combat
   local fb = (c == "mid" and R.list[ceil(n / 2)]) or (c == "low" and R.list[1]) or R.max
-  S:Print(string.format("HealAssist rank ladder for %s: Shift-Left = Rank %d, Ctrl-Left = Rank %d, Alt-Left = Rank %d, Left = exact rank out of combat / Rank %d in combat. The rank marks on the bar show where each step starts (raid frames: letter badges, Raid tab).",
-    sname(key), at(0.25), at(0.5), at(0.75), fb))
+  S:Print(string.format("HealAssist rank ladder for %s: Shift-Left = Rank %d, Ctrl-Left = Rank %d, Left = exact rank out of combat / Rank %d in combat (Alt-Left stays Target). The rank marks on the bar show where each step starts (raid frames: letter badges, Raid tab).",
+    sname(key), at(1 / 3), at(2 / 3), fb))
   if S.RefreshHealAssist then S:RefreshHealAssist() end
 end
 
@@ -3326,7 +3342,14 @@ local function buildClicks(p)
     row.rank:SetPoint("LEFT", row.spell, "RIGHT", 6, 0)
     row.cure = UI:Dropdown(child, 150, cureOptions, nil, function(v) cur().cure = v; changed() end)
     row.cure:SetPoint("LEFT", row.kind, "RIGHT", 6, 0)
+    if RESERVED[bk] then
+      -- reserved click: no menus, just what it does
+      row.kind:Hide(); row.spell:Hide(); row.rank:Hide(); row.cure:Hide()
+      row.fixed = UI:Text(child, "|cffffd100Target them|r |cffaaaaaa(always - reserved, also on a dead person)|r", "small")
+      row.fixed:SetPoint("TOPLEFT", 112, y - 6)
+    end
     function row:Refresh()
+      if RESERVED[bk] then self.kind:Hide(); self.spell:Hide(); self.rank:Hide(); self.cure:Hide() return end
       local b = CL().binds[bk]
       local kind = type(b) == "table" and b.kind or "none"
       self.kind:SetValue(kind)
@@ -3353,7 +3376,7 @@ local function buildClicks(p)
   p.live:SetPoint("LEFT", p.combat, "RIGHT", 12, 0)
   p.live:Hide()   -- blocked on WoW Forever (protected frames can't follow the health bar); zones replace it
   p.zones = UI:Check(p, "Rank zones on the health bar", L().zones, function(v) L().zones = v; refreshAll() end,
-    { "Click where the green bar ends: each part of the bar casts the rank for that health - also in combat.", "Shift / Ctrl / Alt clicks and right clicks still do what you set here." })
+    { "Click where the green bar ends: each part of the bar casts the rank for that health - also in combat.", "Shift / Ctrl / Alt clicks and right clicks still do what you set here (Alt + left click always targets)." })
   p.zones:SetPoint("LEFT", p.combat, "RIGHT", 12, 0)
   yb = yb - 30
   local cb = UI:Text(p, "Cast ranks by:", "small"); cb:SetPoint("TOPLEFT", 14, yb - 5)
@@ -3363,11 +3386,11 @@ local function buildClicks(p)
   p.castBy:SetPoint("TOPLEFT", 250, yb)
   UI:Tip(p.castBy, "Cast ranks by", { "Switch to \"Name (Rank N)\" only if a smart click casts the wrong rank or nothing at all." })
   yb = yb - 32
-  local note = UI:Text(p, "|cffff9933Picking the rank|r |cffaaaaaaWoW Forever hides health from addons and locks what a click casts. Two ways that work, also in combat: |cffffd100Rank zones|r|cffaaaaaa - click where the green bar ends and that part of the bar casts the rank for that health; |cffffd100Rank ladder|r|cffaaaaaa - Shift / Ctrl / Alt + left click cast set ranks and the badge shows which click fits.|r", "small")
+  local note = UI:Text(p, "|cffff9933Picking the rank|r |cffaaaaaaWoW Forever hides health from addons and locks what a click casts. Two ways that work, also in combat: |cffffd100Rank zones|r|cffaaaaaa - click where the green bar ends and that part of the bar casts the rank for that health; |cffffd100Rank ladder|r|cffaaaaaa - Shift / Ctrl + left click cast set ranks and the marks show where each starts. |cffffd100Alt + left click|r|cffaaaaaa always targets.|r", "small")
   note:SetPoint("TOPLEFT", 14, yb); note:SetWidth(W - 28); note:SetJustifyH("LEFT")
   local lad = UI:Button(p, "Rank ladder", 120, 22, function()
-    UI:Confirm("Set Shift / Ctrl / Alt + left click to three ranks of your main heal, for picking the rank in combat?\n(Your current Shift / Ctrl / Alt + left clicks are replaced.)", function() S.HealAssistLadder() end, "Set")
-  end, "In combat the game won't let a click change rank by itself. This binds three ranks to Shift / Ctrl / Alt + left click; the rank marks show where each step starts (raid frames can show S / C / A letters - Raid tab).")
+    UI:Confirm("Set Shift / Ctrl + left click to two ranks of your main heal, for picking the rank in combat?\n(Your current Shift / Ctrl + left clicks are replaced. Alt + left click stays Target.)", function() S.HealAssistLadder() end, "Set")
+  end, "In combat the game won't let a click change rank by itself. This binds two ranks to Shift / Ctrl + left click (plain left click casts your top rank in combat); the rank marks show where each step starts (raid frames can show S / C / L letters - Raid tab).")
   lad:SetPoint("BOTTOMRIGHT", -140, 14)
   local cus = UI:Button(p, "Your spells...", 120, 22, function() S:ShowHealAssistSpells() end,
     "Add any spell (any class) to use in these click menus - by name, spell ID or dragged from your spellbook.")
@@ -3966,7 +3989,7 @@ local function buildRaid(p)
   p.magSide:SetPoint("TOPLEFT", 110, y); y = y - 32
   slider("Magnifier size", "magScale", 1, 2, 0.05, function(v) return string.format("%.2f", v) end)
   -- 4) letter badges
-  check("4) Letter badges: S / C / A / L shows which click fits", "badges", "A letter on each frame tells you which modifier click casts the right rank for their missing health (S = Shift, C = Ctrl, A = Alt, L = plain click). Also in combat.")
+  check("4) Letter badges: S / C / L shows which click fits", "badges", "A letter on each frame tells you which modifier click casts the right rank for their missing health (S = Shift, C = Ctrl, L = plain click). Also in combat.")
   y = y - 6
   local hl = UI:Text(c, "Heal-over-time corner (raid):", "small"); hl:SetPoint("TOPLEFT", 8, y - 5)
   p.hotPos = UI:Dropdown(c, 140, RAID.CORNERS, R().hotPos, function(v) R().hotPos = v; changed() end)

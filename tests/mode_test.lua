@@ -280,11 +280,11 @@ check(sh.db.global.healAssist.classes.SHAMAN.binds["|1"].kind == "auto", "healer
 CLASS = "SHAMAN"
 local sr = newS()
 sr.db.global.healAssist = { classes = { SHAMAN = { custom = { { id = 1239243, name = "Riptide" } },
-  binds = { ["|1"] = { kind = "auto", key = "HW" }, ["alt|1"] = { kind = "smart", key = "X1239243" } } } } }
+  binds = { ["|1"] = { kind = "auto", key = "HW" }, ["shift|2"] = { kind = "smart", key = "X1239243" } } } } }
 _G.CC_HealAssistGroup, _G.CC_HealAssistAnchor = nil, nil
 assert(loadfile(FILE))("CommandCenter", sr); sr.listen("LOGIN")
 local sc = sr.db.global.healAssist.classes.SHAMAN
-check(#sc.custom == 0 and sc.binds["alt|1"].key == "RT", "own Riptide folded into the built-in one, its click moved to it")
+check(#sc.custom == 0 and sc.binds["shift|2"].key == "RT", "own Riptide folded into the built-in one, its click moved to it")
 check(anyPrinted(sr, "built in now"), "tells the player once")
 -- heal-over-time timers per class (Mine): Paladin has none, Shaman has Riptide, Druid has Wild Growth
 for _, c in ipairs({ { "PALADIN", false }, { "SHAMAN", true }, { "DRUID", true }, { "PRIEST", true } }) do
