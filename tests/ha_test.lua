@@ -218,7 +218,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 40, "revision line registered")
+check(S.rev == 41, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -444,6 +444,18 @@ b.__scripts.PostClick(b, "LeftButton")
 fire("UNIT_SPELLCAST_SENT", "player", "Tank", "guid", 332)
 check(S.HealAssistLastCast().got == 2, "matching cast recorded, no switch back")
 S.db.global.healAssist.look.castBy = "id"
+-- r41: a base / rune id in the cast event is no proof of the rank (Riptide 408521 named for a Rank 2 cast)
+check(S.HealAssistRankless(408521) and not S.HealAssistRankless(939), "r41: Riptide's rune id says nothing about the rank")
+local savedCS = C_Spell
+C_Spell = setmetatable({ GetOverrideSpell = function(id) return id == 939 and 8005 or id end }, { __index = savedCS or {} })
+local printed = 0
+local oldP = S.Print; S.Print = function(...) printed = printed + 1 end
+b.__scripts.PostClick(b, "LeftButton")
+fire("UNIT_SPELLCAST_SENT", "player", "Tank", "guid", 939)
+check(S.db.global.healAssist.look.castBy == "id" and printed == 0, "r41: an id the game replaces with another isn't a wrong-rank alarm")
+fire("UNIT_SPELLCAST_SUCCEEDED", "player", "guid", 332)
+check(S.HealAssistLastCast().got == 2, "r41: the next event with the real rank is still checked")
+S.Print = oldP; C_Spell = savedCS
 -- health hidden out of combat: percent API, then the secure click measures the bar
 secretMode = true
 local savedHP = UnitHealthPercent

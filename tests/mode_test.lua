@@ -291,6 +291,14 @@ for _, c in ipairs({ { "PALADIN", false }, { "SHAMAN", true }, { "DRUID", true }
   local s = boot(c[1], {})
   check(s.HealAssistHotsMine() == c[2], c[1] .. (c[2] and " has" or " has no") .. " heal over time of its own")
 end
+-- r41: Riptide's ranks as the game numbers them (rune id 408521 = Rank 1, 1239242 = Rank 2)
+do
+  local sh = boot("SHAMAN", { 408521, 1239242 })
+  local k, r = sh.HealAssistIdInfo(1239242)
+  check(k == "RT" and r == 2, "r41: Riptide 1239242 is Rank 2 (was read as Rank 1): " .. tostring(k) .. " " .. tostring(r))
+  k, r = sh.HealAssistIdInfo(408521)
+  check(k == "RT" and r == 1, "r41: Riptide 408521 is Rank 1")
+end
 -- raid hover key 5 ("group heal"): only classes that have one
 for _, c in ipairs({ { "PALADIN", "none" }, { "DRUID", "none" }, { "SHAMAN", "smart" }, { "PRIEST", "smart" } }) do
   local s = boot(c[1], {})

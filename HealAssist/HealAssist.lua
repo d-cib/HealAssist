@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 40
+local REV = 41
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -50,7 +50,7 @@ local SPELLS = {
   HW    = { class = "SHAMAN",  name = "Healing Wave",        ids = { 331, 332, 547, 913, 939, 959, 8005, 10395, 10396, 25357 } },
   LHW   = { class = "SHAMAN",  name = "Lesser Healing Wave", ids = { 8004, 8008, 8010, 10466, 10467, 10468 } },
   CH    = { class = "SHAMAN",  name = "Chain Heal",          ids = { 1064, 10622, 10623 }, group = "chain", jumps = 3 },
-  RT    = { class = "SHAMAN",  name = "Riptide",             hot = true, ids = { 1239242, 1239243 } },     -- WoW Forever
+  RT    = { class = "SHAMAN",  name = "Riptide",             hot = true, ids = { 408521, 1239242, 1239243 } },     -- WoW Forever (rank 1 = the rune id; your spellbook shows 1=408521, 2=1239242)
   LH    = { class = "PRIEST",  name = "Lesser Heal",         ids = { 2050, 2052, 2053 } },
   HEAL  = { class = "PRIEST",  name = "Heal",                ids = { 2054, 2055, 6063, 6064 } },
   GH    = { class = "PRIEST",  name = "Greater Heal",        ids = { 2060, 10963, 10964, 10965, 25314 } },
@@ -59,7 +59,7 @@ local SPELLS = {
   POH   = { class = "PRIEST",  name = "Prayer of Healing",   ids = { 596, 996, 10960, 10961, 25316 }, group = "party", jumps = 5 },
   HT    = { class = "DRUID",   name = "Healing Touch",       ids = { 5185, 5186, 5187, 5188, 5189, 6778, 8903, 9758, 9888, 9889, 25297 } },
   RG    = { class = "DRUID",   name = "Regrowth",            hot = true, ids = { 8936, 8938, 8939, 8940, 8941, 9750, 9856, 9857, 9858 } },
-  WG    = { class = "DRUID",   name = "Wild Growth",         hot = true, ids = { 1238214, 1238215 } },     -- WoW Forever
+  WG    = { class = "DRUID",   name = "Wild Growth",         hot = true, ids = { 408120, 1238214, 1238215 } },     -- WoW Forever (rank 1 = the rune id, as EllesmereUI's presets)
   REJ   = { class = "DRUID",   name = "Rejuvenation",        hot = true, ids = { 774, 1058, 1430, 2090, 2091, 3627, 8910, 9839, 9840, 9841, 25299 } },
   HL    = { class = "PALADIN", name = "Holy Light",          ids = { 635, 639, 647, 1026, 1042, 3472, 10328, 10329, 25292 } },
   FOL   = { class = "PALADIN", name = "Flash of Light",      ids = { 19750, 19939, 19940, 19941, 19942, 19943 } },
@@ -2699,10 +2699,13 @@ local BTNNUM = { LeftButton = 1, RightButton = 2, MiddleButton = 3, Button4 = 4,
 -- spell ID -> key, rank (for every rank we know of)
 local function idInfo(id)
   if type(id) ~= "number" or isSecret(id) then return nil end
+  -- your spellbook's ranks first (what the game really calls Rank N), the built-in list only as a fallback
   for _, key in ipairs(classKeys()) do
-    for r, x in ipairs(SPELLS[key].ids) do if x == id then return key, r end end
     local R = ranks(key)
     if R then for r, x in pairs(R.byRank) do if x == id then return key, r end end end
+  end
+  for _, key in ipairs(classKeys()) do
+    for r, x in ipairs(SPELLS[key].ids) do if x == id then return key, r end end
   end
 end
 local function valueInfo(v)
@@ -2770,6 +2773,21 @@ function S.HealAssistNoteClick(b, button)
   local key, r = valueInfo(v)
   if key then lastClick = { key = key, rank = r, t = GetTime(), value = v } end
 end
+-- WoW Forever's rune spells (Season of Discovery ids) are the base that the trained ranks replace: an event
+-- naming the base (or any id the game swaps for another) says nothing about the rank, so it raises no alarm.
+-- (The 2026-12-19 "Riptide Rank 1" alarm itself came from the built-in id list calling 1239242 Rank 1.)
+local RUNE_BASE = { [408521] = true, [408120] = true, [401859] = true, [402174] = true }
+local function rankless(id)
+  if RUNE_BASE[id] then return true end
+  local get = (C_Spell and C_Spell.GetOverrideSpell) or FindSpellOverrideByID
+  if get then
+    local ok, o = pcall(get, id)
+    if ok and type(o) == "number" and not isSecret(o) and o ~= id and o ~= 0 then return true end
+  end
+  return false
+end
+S.HealAssistRankless = rankless
+S.HealAssistIdInfo = function(id) return idInfo(id) end
 local function onCast(_, unit, a2, a3, a4)
   if unit == "player" and hc.pending then hc.pending = nil; hc.misses = 0; hc.attrOK = true end
   if unit ~= "player" or not lastClick or GetTime() - lastClick.t > 1.5 then return end
@@ -2779,6 +2797,7 @@ local function onCast(_, unit, a2, a3, a4)
   if lastLog and not lastLog.castID then lastLog.castID = id end
   local key, r = idInfo(id)
   if not key or key ~= lastClick.key then return end
+  if r ~= lastClick.rank and rankless(id) then return end   -- a base id: wait for the next event, no alarm
   local want = lastClick
   lastClick = nil
   lastCast = { want = want.rank, got = r, key = key, by = L().castBy, t = time() }
