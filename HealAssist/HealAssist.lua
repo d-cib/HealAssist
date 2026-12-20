@@ -20,7 +20,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 45
+local REV = 46
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -1295,9 +1295,18 @@ local function makeZone(b, i)
   z:SetAttribute("unit", b:GetAttribute("unit"))
   z:RegisterForClicks("AnyUp")
   z:SetFrameLevel(b:GetFrameLevel() + 8)
-  local hl = z:CreateTexture(nil, "HIGHLIGHT"); hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.10)
-  local edge = z:CreateTexture(nil, "HIGHLIGHT"); edge:SetColorTexture(1, 0.82, 0, 0.6)
-  edge:SetPoint("TOPLEFT"); edge:SetPoint("BOTTOMLEFT"); edge:SetWidth(1)
+  local hl = z:CreateTexture(nil, "HIGHLIGHT"); hl:SetAllPoints(); hl:SetColorTexture(1, 1, 1, 0.16)
+  -- r46: the hovered zone's sides drawn clearly (user: "hard to see the dividing line" on raid frames):
+  -- a 2 px gold line on each side with a dark 1 px shadow inside it, readable on a green bar too
+  z.haEdges = {}
+  for _, side in ipairs({ "LEFT", "RIGHT" }) do
+    local dir = side == "LEFT" and 1 or -1
+    local sh = z:CreateTexture(nil, "HIGHLIGHT", nil, 1); sh:SetColorTexture(0, 0, 0, 0.85)
+    sh:SetPoint("TOP" .. side, z, "TOP" .. side, 2 * dir, 0); sh:SetPoint("BOTTOM" .. side, z, "BOTTOM" .. side, 2 * dir, 0); sh:SetWidth(1)
+    local ln = z:CreateTexture(nil, "HIGHLIGHT", nil, 2); ln:SetColorTexture(1, 0.82, 0, 1)
+    ln:SetPoint("TOP" .. side); ln:SetPoint("BOTTOM" .. side); ln:SetWidth(2)
+    z.haEdges[#z.haEdges + 1] = ln
+  end
   z:HookScript("OnEnter", zoneTooltip)
   z:HookScript("OnLeave", function() GameTooltip:Hide() end)
   z:HookScript("PostClick", function(self, button) if S.HealAssistNoteClick then S.HealAssistNoteClick(self, button) end end)

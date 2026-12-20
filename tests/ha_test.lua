@@ -221,7 +221,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 45, "revision line registered")
+check(S.rev == 46, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -1176,6 +1176,7 @@ do
   check(said == 1, "r45: replacing an old alt-left click says so once (" .. said .. ")")
   local z = kb.haZones and kb.haZones[1]
   check(z and z.__attr["alt-type1"] == "target", "r45: rank zones copy alt-left = target")
+  check(z and z.haEdges and #z.haEdges == 2, "r46: hovered zones draw an edge line on both sides")
   check(S.db.global.healAssist.classes.SHAMAN.binds["alt|1"].kind == "target" and kb.__attr["alt-type1"] == "target",
     "r45: a saved alt-left heal becomes target: " .. tostring(kb.__attr["alt-type1"]))
   S.db.global.healAssist.classes.SHAMAN.binds = nil

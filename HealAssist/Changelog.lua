@@ -16,6 +16,7 @@ S.Changelog = {
       "Click to revive: any click on a dead person's frame casts your revive (Ancestral Spirit, Resurrection, Redemption or Rebirth) - any button or modifier except Alt + left click, also in combat. Switch it off on the Frames tab.",
     },
     changed = {
+      "Hovering a click area on a frame shows its edges much more clearly: a thicker gold line on both sides, easy to see on small raid frames.",
       "The minimap button shows HealAssist's own icon when it runs on its own (inside Command Center it takes the theme colour).",
       "Alt + left click always targets the person now (it can't be changed on the Clicks tab). The rank ladder uses Shift and Ctrl + left click for two ranks, with plain left click casting your top rank in combat.",
       "The rank badge (R#) on the frames is gone - the game hides health in combat, so it couldn't follow there. The rank marks on the bar stay, and raid frames can still show letter badges.",
