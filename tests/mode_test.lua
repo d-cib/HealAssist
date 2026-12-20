@@ -305,5 +305,10 @@ for _, c in ipairs({ { "PALADIN", "none" }, { "DRUID", "none" }, { "SHAMAN", "ma
   local kb = s.HealAssistRaid.keyBind({ key = "5", spell = "group", rank = "smart" })
   check(kb and kb.kind == c[2], c[1] .. ": raid key 5 (group heal) -> " .. tostring(kb and kb.kind))
 end
+-- r48: which group heal the Shift + hover reach glow uses per class
+for _, c in ipairs({ { "PRIEST", { 596 }, "POH" }, { "DRUID", { 408120 }, "WG" }, { "SHAMAN", { 1064 }, "CH" }, { "PALADIN", { 635 }, nil }, { "SHAMAN", { 331 }, nil } }) do
+  local s2 = boot(c[1], c[2])
+  check(s2.HealAssistReachKey and s2.HealAssistReachKey() == c[3], "r48: " .. c[1] .. " reach spell = " .. tostring(c[3]) .. " (got " .. tostring(s2.HealAssistReachKey and s2.HealAssistReachKey()) .. ")")
+end
 print(errors == 0 and "ALL PASSED (modes)" or (errors .. " FAILED (modes)"))
 os.exit(errors == 0 and 0 or 1)

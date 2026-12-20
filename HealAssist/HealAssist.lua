@@ -15,7 +15,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 47
+local REV = 48
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -219,6 +219,7 @@ local LOOK = {
   locked = true, marks = true, markNums = false, badge = false, combatBadge = false,
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
   dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.6, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3, deadRes = true,
+  reach = true, reachCH = 12.5, reachWG = 15,
 }
 
 local function defaultBinds(cls)
@@ -677,7 +678,7 @@ local function styleKid(b)
   b.tgt:SetFrameLevel(b.over:GetFrameLevel() + 1); b.tgt:Hide()
   b.haA, b.haLabel = {}, {}
   b:HookScript("OnEnter", function(self) S.HealAssistTooltip(self) end)
-  b:HookScript("OnLeave", function() GameTooltip:Hide() end)
+  b:HookScript("OnLeave", function(self) GameTooltip:Hide(); if S.HealAssistReachLeave then S.HealAssistReachLeave(self) end end)
   b:HookScript("PostClick", function(self, button) if S.HealAssistNoteClick then S.HealAssistNoteClick(self, button) end end)
 end
 
@@ -1274,7 +1275,7 @@ local function makeZone(b, i)
     z.haEdges[#z.haEdges + 1] = ln
   end
   z:HookScript("OnEnter", zoneTooltip)
-  z:HookScript("OnLeave", function() GameTooltip:Hide() end)
+  z:HookScript("OnLeave", function(self) GameTooltip:Hide(); if S.HealAssistReachLeave then S.HealAssistReachLeave(self.haParent) end end)
   z:HookScript("PostClick", function(self, button) if S.HealAssistNoteClick then S.HealAssistNoteClick(self, button) end end)
   b.haZones[i] = z
   RAID.wrap(z)
@@ -2473,6 +2474,7 @@ local tickN = 0
 local testTickRef
 local function tick()
   if testTickRef then testTickRef() end
+  if S.HealAssistReachTick then pcall(S.HealAssistReachTick) end      -- display only: never stops the paint
   if not header or not header:IsShown() then return end
   local fight = combat()
   tickN = tickN + 1
@@ -2779,7 +2781,182 @@ buildFrames = function()
   applyLayout()
 end
 
+---------------------------------------------------------------------------
+-- r48: group-heal reach (user: "anyone that could be hit to glow so I can find a target within
+-- range of everyone I'm trying to heal"). Hold Shift over a frame: every frame your group heal
+-- COULD reach from that person glows green - display only, so it works in combat.
+--   Chain Heal: up to 2 jumps of `reachCH` yards (bright = first jump, dim = second jump only)
+--   Wild Growth: everyone within `reachWG` yards of that person
+--   Prayer of Healing: your party group within 30 yards of you (the hovered person doesn't matter)
+-- Chain Heal / Wild Growth need the people's positions: the game gives them in the open world
+-- only (inside dungeons and raids UnitPosition is empty - EverArrow's probe saw it in Blackrock
+-- Spire), so there the hovered frame says so. Prayer of Healing works everywhere (range to you).
+---------------------------------------------------------------------------
+do
+local REACH = { hover = nil, any = false }
+local REACHKEY = { SHAMAN = "CH", PRIEST = "POH", DRUID = "WG" }
+S.HealAssistReachState = REACH
+function S.HealAssistReachKey()
+  local k = REACHKEY[myClass()]
+  if k and SPELLS[k] and (knownKey(k) or test.on) then return k end
+end
+local function reachPos(b)
+  if b.fakeIndex then
+    local d = fakeData(b.fakeIndex)
+    if not d.px then
+      local i = b.fakeIndex
+      d.px, d.py = ((i * 7919) % 41) - 20, ((i * 104729) % 41) - 20       -- a made-up spread over 40 x 40 yards
+    end
+    return d.px, d.py, 0
+  end
+  local u = b:GetAttribute("unit")
+  if not u then return nil end
+  return pos(u)            -- (not "u and pos(u)": that keeps only the first of the three values)
+end
+local function reachAlive(b)
+  if b.fakeIndex then return true end
+  local u = b:GetAttribute("unit")
+  return u and exists(u) and not bool(try(UnitIsDeadOrGhost, u)) and not (UnitIsConnected and not bool(try(UnitIsConnected, u)))
+end
+-- party group of a unit: a raid token's index reads it straight (no roster walk per frame)
+local function grpOf(u)
+  local idx = type(u) == "string" and IsInRaid and IsInRaid() and tonumber(u:match("^raid(%d+)$"))
+  if idx and GetRaidRosterInfo then
+    local _, _, g = try(GetRaidRosterInfo, idx)
+    if type(g) == "number" and not isSecret(g) then return g end
+  end
+  return subgroupOf(u)
+end
+-- in Prayer of Healing's reach of you: your party group, within 30 yards
+local function pohOk(b, myGrp)
+  if b.fakeIndex then
+    if ceil(b.fakeIndex / 5) ~= 1 then return false end
+    local me = test.frames[2]
+    if not me or b == me then return true end
+    local x1, y1 = reachPos(b); local x2, y2 = reachPos(me)
+    return (x1 - x2) ^ 2 + (y1 - y2) ^ 2 <= 900
+  end
+  local u = b:GetAttribute("unit")
+  if not u then return false end
+  if same(u, "player") then return true end
+  if grpOf(u) ~= myGrp then return false end
+  if UnitDistanceSquared then
+    local d2, checked = try(UnitDistanceSquared, u)
+    if not sec(d2, checked) and checked and type(d2) == "number" then return d2 <= 900 end
+  end
+  return inMyRange(u)            -- no distance here: the game's healing range (about 40 yards)
+end
+local function glowOf(b)
+  local g = b.haReach
+  if g then return g end
+  local host = b.over or b
+  g = { edges = {} }
+  g.fill = host:CreateTexture(nil, "OVERLAY", nil, 5); g.fill:SetAllPoints(b)
+  for k = 1, 4 do g.edges[k] = host:CreateTexture(nil, "OVERLAY", nil, 6) end
+  local e = g.edges
+  e[1]:SetPoint("TOPLEFT", b, "TOPLEFT"); e[1]:SetPoint("TOPRIGHT", b, "TOPRIGHT"); e[1]:SetHeight(2)
+  e[2]:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT"); e[2]:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT"); e[2]:SetHeight(2)
+  e[3]:SetPoint("TOPLEFT", b, "TOPLEFT"); e[3]:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT"); e[3]:SetWidth(2)
+  e[4]:SetPoint("TOPRIGHT", b, "TOPRIGHT"); e[4]:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT"); e[4]:SetWidth(2)
+  g.msg = UI:Text(host, "", "small", "CENTER"); g.msg:SetPoint("CENTER", b, "CENTER", 0, 0)
+  b.haReach = g
+  return g
+end
+-- lvl: nil = off, 1 = bright (can be hit / first jump), 2 = dim (second jump only); msg = a note on the frame
+local function setGlow(b, lvl, msg)
+  local g = b.haReach
+  if not lvl and not msg then
+    b.haReachLvl = nil
+    if g and g.on then g.fill:Hide(); for _, e in ipairs(g.edges) do e:Hide() end; g.msg:Hide(); g.on = false end
+    return
+  end
+  g = glowOf(b)
+  g.on = true
+  if lvl then
+    local a = lvl == 1 and 1 or 0.55
+    g.fill:SetColorTexture(0.2, 1, 0.35, lvl == 1 and 0.22 or 0.1); g.fill:Show()
+    for _, e in ipairs(g.edges) do e:SetColorTexture(0.25, 1, 0.4, a); e:Show() end
+  else
+    g.fill:Hide(); for _, e in ipairs(g.edges) do e:Hide() end
+  end
+  if msg then g.msg:SetText(msg); g.msg:Show() else g.msg:Hide() end
+  b.haReachLvl = lvl
+end
+local function reachFrames()
+  local out = {}
+  if test.on then
+    for i = 1, test.size do local b = test.frames[i]; if b and b:IsShown() then out[#out + 1] = b end end
+  else
+    for _, b in ipairs(kids) do if b:IsShown() and b:GetAttribute("unit") then out[#out + 1] = b end end
+  end
+  return out
+end
+local function reachClear()
+  if not REACH.any then return end
+  for _, b in ipairs(kids) do setGlow(b, nil) end
+  for _, b in ipairs(test.frames) do setGlow(b, nil) end
+  REACH.any = false
+end
+function S.HealAssistReachTick()
+  local key = L().reach and S.HealAssistReachKey()
+  local hov = REACH.hover
+  if not key or not hov or not hov:IsVisible() or not (IsShiftKeyDown and IsShiftKeyDown()) then reachClear() return end
+  -- the magnifier stands for the frame of the same person
+  local frames = reachFrames()
+  local center = hov
+  if hov.haMag then
+    local u = hov:GetAttribute("unit")
+    center = nil
+    for _, b in ipairs(frames) do if u and b:GetAttribute("unit") == u then center = b end end
+    if not center then reachClear() return end
+  end
+  local lvl = {}
+  local note
+  if key == "POH" then
+    local myGrp = test.on and 1 or subgroupOf("player")          -- once per update, not per frame
+    for _, b in ipairs(frames) do if reachAlive(b) and pohOk(b, myGrp) then lvl[b] = 1 end end
+  else
+    local cx, cy, ci = reachPos(center)
+    if not cx then
+      note = "|cffffd100no positions here|r"          -- dungeon / raid: the game hides where people stand
+    else
+      local R = tonumber(key == "CH" and L().reachCH or L().reachWG) or 12.5
+      local R2 = R * R
+      local hops = key == "CH" and max(1, (SPELLS.CH.jumps or 3) - 1) or 1
+      local P = {}
+      for _, b in ipairs(frames) do
+        if reachAlive(b) then local x, y, i = reachPos(b); if x and i == ci then P[b] = { x, y } end end
+      end
+      lvl[center] = 1
+      local frontier = { center }
+      if not P[center] then P[center] = { cx, cy } end
+      for h = 1, hops do
+        local nextF = {}
+        for _, a in ipairs(frontier) do
+          local pa = P[a]
+          for b, pb in pairs(P) do
+            if not lvl[b] and (pa[1] - pb[1]) ^ 2 + (pa[2] - pb[2]) ^ 2 <= R2 then
+              lvl[b] = (key == "WG" or h == 1) and 1 or 2
+              nextF[#nextF + 1] = b
+            end
+          end
+        end
+        frontier = nextF
+      end
+    end
+  end
+  for _, b in ipairs(frames) do setGlow(b, lvl[b], (b == center) and note or nil) end
+  REACH.any = true
+end
+function S.HealAssistReachLeave(f)
+  if f and (REACH.hover == f or (f.haParent and REACH.hover == f.haParent)) then REACH.hover = nil; pcall(S.HealAssistReachTick) end
+end
+S:On("MODIFIER_STATE_CHANGED", function() if REACH.hover or REACH.any then pcall(S.HealAssistReachTick) end end)
+end
+
 function S.HealAssistTooltip(b)
+  S.HealAssistReachState.hover = b
+  if IsShiftKeyDown and IsShiftKeyDown() then pcall(S.HealAssistReachTick) end     -- display only: never breaks the tooltip
   if b.fakeIndex then
     local d = fakeData(b.fakeIndex)
     GameTooltip_SetDefaultAnchor(GameTooltip, b)
@@ -3367,10 +3544,13 @@ end
 ---------------------------------------------------------------------------
 local BAND = { { 0.25, 0.75, 0.35 }, { 0.2, 0.55, 0.9 }, { 0.85, 0.65, 0.15 }, { 0.75, 0.3, 0.8 }, { 0.9, 0.4, 0.3 }, { 0.3, 0.8, 0.8 } }
 -- clamp a step between its neighbours (steps never go down with rank)
+-- (r48: the neighbours are the nearest ranks still in use - a switched-off rank is hidden, so it can't block a pin)
 local function clampStep(key, r, v)
   v = max(0, min(100, floor(v + 0.5)))
-  if r > 1 then v = max(v, th(key, r - 1)) end
-  if r < topRank(key) then v = min(v, th(key, r + 1)) end
+  local offT = spellCfg(key).off
+  local function isOff(x) return type(offT) == "table" and offT[x] end
+  for x = r - 1, 1, -1 do if not isOff(x) then v = max(v, th(key, x)); break end end
+  for x = r + 1, topRank(key) do if not isOff(x) then v = min(v, th(key, x)); break end end
   return v
 end
 local function setStep(key, r, v)
@@ -3451,8 +3631,6 @@ local function buildRankVisual(p, top, height)
       GameTooltip:SetOwner(self, "ANCHOR_TOP")
       local val = th(p.key, self.rank)
       GameTooltip:AddLine("Rank " .. self.rank .. ": " .. val .. "% missing or more", 1, 0.82, 0)
-      local offT = spellCfg(p.key).off
-      if type(offT) == "table" and offT[self.rank] then GameTooltip:AddLine("Switched off: not used (Use ranks, below the bar).", 1, 0.5, 0.5) end
       if v.dragging == self then
         GameTooltip:AddLine("Release to set it.", 0.6, 1, 0.6)
       else
@@ -3549,14 +3727,18 @@ local function buildRankVisual(p, top, height)
       end
     end
     -- pins: two staggered rows so close steps don't overlap
+    -- r48: a switched-off rank has no pin at all (user: "it shouldn't show up in the slide bar")
     local lastX = { -100, -100 }
+    local cfgOff = spellCfg(key).off
     for r = 1, n do
-      local pn = pin(r)
-      pn.rank = r
+     local pn = pin(r)
+     pn.rank = r
+     if type(cfgOff) == "table" and cfgOff[r] then
+      if v.dragging == pn then pn:StopDrag() end
+      pn:Hide(); pn.stem:Hide(); pn.tick:Hide(); pn.val:Hide()
+     else
       local val = th(key, r)
       local have = R and R.byRank[r]
-      local cfgOff = spellCfg(key).off
-      if have and type(cfgOff) == "table" and cfgOff[r] then have = nil end      -- switched off: shown like an unknown rank
       local x = self:XFor(val)
       local off = val > rg
       local row = (math.abs(x - lastX[1]) < 34) and 2 or 1
@@ -3574,6 +3756,7 @@ local function buildRankVisual(p, top, height)
       pn.stem:SetColorTexture(have and 0.9 or 0.5, have and 0.9 or 0.5, have and 0.9 or 0.5, 0.8); pn.stem:Show()
       pn.tick:ClearAllPoints(); pn.tick:SetPoint("TOP", bar, "TOPLEFT", x, 0); pn.tick:SetColorTexture(1, 1, 1, have and 0.95 or 0.4); pn.tick:Show()
       pn.val:ClearAllPoints(); pn.val:SetPoint("BOTTOM", pn, "TOP", 0, 1); pn.val:SetText(val .. "%"); pn.val:Show()
+     end
     end
     if dragOnly then return end
     for i = 1, 5 do
@@ -3710,6 +3893,17 @@ local function buildLook(p)
   p.checks.roles:SetPoint("TOPLEFT", 300, y + 26)
   p.checks.marks = chk("Rank marks on the health bar", "marks", "A small tick on the top edge where each rank's step starts: once the bar ends left of a tick, that rank is earned.")
   p.checks.markNums = chk("Rank numbers under the marks", "markNums")
+  -- r48: group-heal reach glow
+  p.checks.reach = UI:Check(p, "Shift: show group heal reach", L().reach, function(v) L().reach = v; S.HealAssistReachTick() end,
+    { "Hold Shift with the mouse over a frame: everyone your group heal could hit from that person glows green - also in combat.",
+      "Chain Heal: bright = first jump, dim = second jump. Wild Growth: everyone around them. Prayer of Healing: your party group in range of you.",
+      "Chain Heal and Wild Growth need positions, which the game only gives in the open world (not in dungeons or raids)." })
+  p.checks.reach:SetPoint("TOPLEFT", 300, y + 52)
+  p.reachYd = UI:Slider(p, 270, "Jump / reach (yards)", 5, 40, 0.5, 12.5, function(v)
+    local k = S.HealAssistReachKey and S.HealAssistReachKey()
+    if k == "WG" then L().reachWG = v else L().reachCH = v end
+  end, function(v) return string.format("%.1f", v) end)
+  p.reachYd:SetPoint("TOPLEFT", 300, y + 24)
   p.checks.rangeFade = chk("Fade people out of range", "rangeFade")
   y = y - 6
   local function sld(label, key, lo, hi, step, fmt)
@@ -3746,6 +3940,10 @@ local function buildLook(p)
     for k, c in pairs(self.checks) do c:SetChecked(L()[k] and true or false) end
     for k, s in pairs(self.sliders) do s:SetValue(L()[k]) end
     self.orient:SetValue(L().orient); self.htext:SetValue(L().healthText)
+    local rk = S.HealAssistReachKey and S.HealAssistReachKey()
+    self.reachYd:SetShown(rk == "CH" or rk == "WG")
+    if rk == "WG" then self.reachYd:SetValue(L().reachWG) else self.reachYd:SetValue(L().reachCH) end
+    if self.reachYd.label then self.reachYd.label:SetText(rk == "WG" and "Wild Growth reach (yd)" or "Chain Heal jump (yd)") end
     self.test:SetText(test.on and "Stop test mode" or "Test mode"); self.tsize:SetValue(test.size)
     self.status:SetText("")
   end

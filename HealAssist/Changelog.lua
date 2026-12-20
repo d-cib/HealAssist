@@ -15,7 +15,8 @@ S.Changelog = {
       "Debuff icons: up to 3 debuffs in the bottom-left corner of each frame with the time left, each bordered in its type's colour (Magic blue, Curse purple, Poison green, Disease brown) - also in combat. On the Auras tab.",
       "Click to revive: any click on a dead person's frame casts your revive (Ancestral Spirit, Resurrection, Redemption or Rebirth) - any button or modifier except Alt + left click, also in combat. Switch it off on the Frames tab.",
       "Search box at the top of the settings window: type a word (\"range\", \"role\", \"debuff\"...) and click a result to jump straight to that setting.",
-      "Ranks tab: switch single ranks off - for example only use Ranks 3, 5 and 8. A switched-off rank's part of the bar goes to the next rank down, and Max / set-rank clicks skip it.",
+      "Ranks tab: switch single ranks off - for example only use Ranks 3, 5 and 8. A switched-off rank disappears from the rank bar, its part of the health bar goes to the next rank down, and Max / set-rank clicks skip it.",
+      "Hold Shift with the mouse over a frame to see who your group heal could reach from that person: they glow green, also in combat. Chain Heal shows its first and second jumps, Wild Growth everyone around them (both in the open world - the game hides positions in dungeons and raids), Prayer of Healing your party group in range of you (everywhere). Jump distance and on / off on the Frames tab.",
     },
     changed = {
       "Smart heal and Auto heal are gone - they guessed the rank from the person's health, which the game hides in combat. Those clicks are now \"Rank by where you click\": click where the green bar ends and that part of the bar casts its rank, also in combat. The Group heal tab is gone with them.",

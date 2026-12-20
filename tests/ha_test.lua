@@ -226,7 +226,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 47, "revision line registered")
+check(S.rev == 48, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -1248,6 +1248,76 @@ do
   check(win.tabs.current == 5, "r47: Enter jumps to the first hit")
   local many = S.HealAssistSearch("on")
   check(#many <= 12, "r47: at most 12 hits listed (" .. #many .. ")")
+end
+-- r48: group-heal reach glow (Shift + hover) and switched-off ranks hidden on the Ranks bar
+do
+  inCombat = false; secretMode = false
+  if S.HealAssistTestOn() then S.HealAssistTest(false) end
+  fire("PLAYER_REGEN_ENABLED")
+  local shift = false
+  IsShiftKeyDown = function() return shift end
+  local function lit(u) local f = kid(u); return f.haReachLvl end
+  local tank = kid("party1")
+  check(S.HealAssistReachKey() == "CH", "r48: a Shaman's reach spell is Chain Heal")
+  S.HealAssistTooltip(tank)                         -- hover the tank
+  S.HealAssistTick()
+  check(not lit("party1") and not lit("player"), "r48: no glow without Shift")
+  shift = true; S.HealAssistTick()
+  check(lit("party1") == 1 and lit("player") == 1 and lit("party2") == 1 and not lit("party3"), "r48: Shift + hover: Chain Heal reach from the tank (far one dark)")
+  -- shorter jump: second-jump people come out dim
+  S.db.global.healAssist.look.reachCH = 6
+  S.HealAssistTooltip(kid("player")); S.HealAssistTick()
+  check(lit("player") == 1 and lit("party1") == 1 and lit("party2") == 2 and not lit("party3"), "r48: 6 yd jumps from me: tank first jump, rogue only on the second (dim)")
+  S.db.global.healAssist.look.reachCH = 12.5
+  -- let go of Shift / leave the frame -> gone
+  shift = false; S.HealAssistTick()
+  check(not lit("player") and not lit("party1"), "r48: releasing Shift clears the glow")
+  shift = true; S.HealAssistTick()
+  check(lit("party1") == 1, "r48: Shift again lights them up")
+  S.HealAssistReachLeave(kid("player")); S.HealAssistTick()
+  check(not lit("party1"), "r48: leaving the frame clears the glow")
+  -- a zone stands for its frame
+  local z = tank.haZones and tank.haZones[1]
+  if z and z.__scripts.OnEnter then z.__scripts.OnEnter(z) end
+  S.HealAssistTick()
+  check(lit("player") == 1, "r48: hovering a rank zone works like hovering the frame")
+  if z and z.__scripts.OnLeave then z.__scripts.OnLeave(z) end
+  check(not lit("player"), "r48: leaving the zone clears it")
+  -- no positions (dungeon / raid): a note on the hovered frame, nothing else lit
+  local realPos = UnitPosition
+  UnitPosition = function() return nil end
+  S.HealAssistTooltip(tank); S.HealAssistTick()
+  check(not lit("player") and tank.haReach and tank.haReach.msg.__shown and tank.haReach.msg.__text:find("no positions"), "r48: no positions -> 'no positions here' on the frame")
+  UnitPosition = realPos
+  -- switched off -> nothing
+  S.db.global.healAssist.look.reach = false; S.HealAssistTick()
+  check(not lit("player") and not tank.haReach.msg.__shown, "r48: setting off -> no glow")
+  S.db.global.healAssist.look.reach = true
+  -- test mode frames get made-up positions, so it can be tried without a group
+  S.HealAssistTest(true, 5)
+  local tf = {}
+  for _, f in ipairs(frames) do if f.fakeIndex and f.__shown then tf[f.fakeIndex] = f end end
+  S.HealAssistTooltip(tf[1]); S.HealAssistTick()
+  check(tf[1].haReachLvl == 1, "r48: test mode: the hovered test frame lights up")
+  S.HealAssistTest(false)
+  shift = false; S.HealAssistTick()
+  -- Ranks bar: a switched-off rank has no pin; dragging a pin isn't blocked by a hidden one
+  local c = S.db.global.healAssist.classes.SHAMAN
+  win.tabs:Select(2)
+  local rp = win.pages[2]
+  rp.key = "HW"
+  c.spells.HW = { th = { 5, 10, 15, 20, 25 }, below = "low" }
+  S.HealAssistToggleRank("HW", 4)
+  rp:Refresh()
+  check(not rp.vis.pins[4].__shown and not rp.vis.pins[4].tick.__shown and rp.vis.pins[3].__shown and rp.vis.pins[5].__shown, "r48: switched-off rank 4 has no pin on the bar")
+  S.HealAssistSetStep("HW", 3, 22)
+  check(c.spells.HW.th[3] == 22, "r48: rank 3's step goes past hidden rank 4 (up to rank 5's 25): " .. tostring(c.spells.HW.th[3]))
+  S.HealAssistSetStep("HW", 3, 40)
+  check(c.spells.HW.th[3] == 25, "r48: ...but not past rank 5, the next rank in use")
+  S.HealAssistToggleRank("HW", 4); rp:Refresh()
+  check(rp.vis.pins[4].__shown, "r48: switched back on -> its pin is back")
+  c.spells.HW = nil
+  fire("PLAYER_REGEN_ENABLED")
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)
