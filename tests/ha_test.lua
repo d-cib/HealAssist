@@ -2,6 +2,16 @@
 wipe = wipe or function(t) for k in pairs(t) do t[k] = nil end return t end
 local errors = 0
 local function check(cond, msg) if not cond then errors = errors + 1; print("FAIL: " .. msg) else print("ok   " .. msg) end end
+-- r50: a target / menu click other than plain-left target is a macro "/click <proxy>"; the proxy
+-- (a hidden SecureActionButton on the frame) does the action for the frame's person
+local function routed(f, key, kind)
+  if not f or not f.__attr then return false end
+  if f.__attr[key:gsub("type", "type")] ~= "macro" then return false end
+  local mt = f.__attr[key:gsub("type", "macrotext")]
+  local name = type(mt) == "string" and mt:match("^/click (%S+)$")
+  local px = name and _G[name]
+  return px ~= nil and px.__attr.type1 == kind and px.__attr["useparent-unit"] == true and px.__attr.useOnKeyDown == false
+end
 
 local SECRET = setmetatable({}, { __tostring = function() return "SECRET" end })
 -- generic mock object: unknown methods are no-ops
@@ -226,7 +236,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 49, "revision line registered")
+check(S.rev == 50, "revision line registered")
 
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
@@ -266,9 +276,9 @@ check(b.__attr.type1 == "spell", "left click is a spell")
 check(b.__attr.spell1 == 939, "r47: no health guess - left click on the frame = fallback (max) rank, got " .. tostring(b.__attr.spell1))
 check(b.__attr.type2 == "spell" and b.__attr.spell2 == 8008, "right smart LHW 14% -> rank 2 (8008), got " .. tostring(b.__attr.spell2))
 check(b.__attr["shift-spell1"] == 939, "shift-left max HW -> 939")
-check(b.__attr["ctrl-type1"] == "target", "ctrl-left target")
-check(b.__attr["ctrl-type2"] == "togglemenu", "ctrl-right menu")
-check(b.__attr["alt-type1"] == "target", "r45: alt-left is reserved for target")
+check(routed(b, "ctrl-type1", "target"), "ctrl-left target (r50: through the proxy)")
+check(routed(b, "ctrl-type2", "togglemenu"), "ctrl-right menu (r50: through the proxy)")
+check(routed(b, "alt-type1", "target"), "r45: alt-left is reserved for target (r50: through the proxy)")
 
 -- r47: no group-heal switch any more (was the "auto" click): everyone hurt still = the same click
 units.player.hp = 800; units.party1.hp = 790; units.party2.hp = 780; units.party3.hp = 500
@@ -535,7 +545,7 @@ commands.heal("ladder")
 local bd = S.db.global.healAssist.classes.SHAMAN.binds
 check(bd["shift|1"].rank == 2 and bd["ctrl|1"].rank == 4 and bd["alt|1"].kind == "target" and bd["|1"].kind == "smart", "ladder over 5 known HW ranks: 2 / 4, alt-left stays target, left smart")
 fire("PLAYER_REGEN_ENABLED")
-check(b.__attr["shift-spell1"] == 332 and b.__attr["ctrl-spell1"] == 913 and b.__attr["alt-type1"] == "target", "ladder clicks bound")
+check(b.__attr["shift-spell1"] == 332 and b.__attr["ctrl-spell1"] == 913 and routed(b, "alt-type1", "target"), "ladder clicks bound")
 fire("PLAYER_REGEN_DISABLED"); inCombat = true
 units.party1.hp = 860; fire("UNIT_HEALTH", "party1"); S.HealAssistTick()
 local shown = {}
@@ -553,7 +563,7 @@ check(#shownZ == 5, "one zone per known HW rank (5), got " .. #shownZ)
 local byRank = {}
 for _, z in ipairs(shownZ) do local r = tonumber((z.haRankText or ""):match("Rank (%d+)")); if r then byRank[r] = z end end
 check(byRank[3] and byRank[3].__attr.spell1 == 547 and byRank[5].__attr.spell1 == 939 and byRank[1].__attr.spell1 == 331, "zone left clicks cast their rank")
-check(byRank[3].__attr["shift-spell1"] == 332 and byRank[3].__attr["ctrl-type2"] == "togglemenu", "modifier + other clicks copied from the frame")
+check(byRank[3].__attr["shift-spell1"] == 332 and routed(byRank[3], "ctrl-type2", "togglemenu"), "modifier + other clicks copied from the frame (r50: menu macro too)")
 check(byRank[3].__attr.spell2 == 8008 and byRank[1].__attr.spell2 == 8004, "right-click smart LHW gets the rank for the zone's health")
 check(byRank[3].__attr["useparent-unit"] == true, "zones use the frame's unit")
 S.db.global.healAssist.look.zones = false; fire("PLAYER_REGEN_ENABLED")
@@ -1114,7 +1124,7 @@ do
   check(kb.__attr["ctrl-shift-spell1"] == "Ancestral Spirit", "r44: a Ctrl+Shift click on a dead person = revive")
   -- r45: Alt + left click is reserved for target - also on a dead person (no revive)
   mods.alt = true; click(kb, "LeftButton"); mods.alt = false
-  check(kb.__attr["alt-type1"] == "target" and kb.__attr["alt-spell1"] ~= "Ancestral Spirit" and kb.__attr["ha-sv-alt-type1"] == nil,
+  check(routed(kb, "alt-type1", "target") and kb.__attr["alt-spell1"] ~= "Ancestral Spirit" and kb.__attr["ha-sv-alt-type1"] == nil,
     "r45: dead + alt-left = target, not revive: " .. tostring(kb.__attr["alt-type1"]) .. " / " .. tostring(kb.__attr["alt-spell1"]))
   mods.alt, mods.ctrl = true, true; click(kb, "LeftButton"); mods.alt, mods.ctrl = false, false
   check(kb.__attr["alt-ctrl-spell1"] == "Ancestral Spirit", "r45: alt+ctrl-left on a dead person still revives (only plain alt-left is reserved)")
@@ -1150,9 +1160,9 @@ do
   for i = np + 1, #S.printed do if tostring(S.printed[i]):find("Alt %+ left click now always targets") and tostring(S.printed[i]):find((S.HA_CMD or "/ccenter heal") .. " ladder", 1, true) then said = said + 1 end end
   check(said == 1, "r45: replacing an old alt-left click says so once (" .. said .. ")")
   local z = kb.haZones and kb.haZones[1]
-  check(z and z.__attr["alt-type1"] == "target", "r45: rank zones copy alt-left = target")
+  check(z and routed(z, "alt-type1", "target") and z.__attr["alt-macrotext1"] == kb.__attr["alt-macrotext1"], "r45: rank zones copy alt-left = target (r50: the frame's proxy)")
   check(z and z.haEdges and #z.haEdges == 2, "r46: hovered zones draw an edge line on both sides")
-  check(S.db.global.healAssist.classes.SHAMAN.binds["alt|1"].kind == "target" and kb.__attr["alt-type1"] == "target",
+  check(S.db.global.healAssist.classes.SHAMAN.binds["alt|1"].kind == "target" and routed(kb, "alt-type1", "target"),
     "r45: a saved alt-left heal becomes target: " .. tostring(kb.__attr["alt-type1"]))
   S.db.global.healAssist.classes.SHAMAN.binds = nil
   fire("PLAYER_REGEN_ENABLED")
@@ -1331,6 +1341,47 @@ do
   check(rp.vis.pins[4].__shown, "r48: switched back on -> its pin is back")
   c.spells.HW = nil
   fire("PLAYER_REGEN_ENABLED")
+end
+-- r50: gated target / menu clicks go through proxies; the debuff wash's strength is its own frame's alpha
+do
+  inCombat = false; secretMode = false
+  if S.HealAssistTestOn() then S.HealAssistTest(false) end
+  local c = S.db.global.healAssist.classes.SHAMAN
+  local kb = kid("party1")
+  fire("PLAYER_REGEN_ENABLED")
+  local m1 = kb.__attr["alt-macrotext1"]
+  fire("PLAYER_REGEN_ENABLED")
+  check(m1 and kb.__attr["alt-macrotext1"] == m1 and kb.haProxy and kb.haProxy.target, "r50: one target proxy per frame, kept between updates")
+  check(kb.haProxy.target.__parent == kb and kb.haProxy.target.__mouse ~= true, "r50: the proxy hangs on the frame and takes no real clicks")
+  -- a plain left target stays the game's own (it isn't gated)
+  local savedL = c.binds["|1"]
+  c.binds["|1"] = { kind = "target" }; fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr.type1 == "target" and kb.__attr.macrotext1 == nil, "r50: plain left-click target stays a raw target")
+  c.binds["|1"] = savedL; fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr.type1 == "spell" and kb.__attr.macrotext1 == nil, "r50: back to a heal - no macro text left behind")
+  -- a target on another button / a menu anywhere
+  c.binds["|3"] = { kind = "target" }; c.binds["shift|3"] = { kind = "menu" }; fire("PLAYER_REGEN_ENABLED")
+  check(routed(kb, "type3", "target") and routed(kb, "shift-type3", "togglemenu"), "r50: middle-click target and shift-middle menu use the proxies")
+  c.binds["|3"] = { kind = "none" }; c.binds["shift|3"] = { kind = "none" }; fire("PLAYER_REGEN_ENABLED")
+  check(kb.__attr.macrotext3 == nil and kb.__attr["shift-macrotext3"] == nil, "r50: cleared when the click changes")
+  -- hover keys (never a plain left click) are routed too
+  local t, mt = S.HealAssistUngate(kb, "target", "-", 0)
+  check(t == "macro" and mt == kb.__attr["alt-macrotext1"], "r50: a target hover key goes through the same proxy")
+  -- in combat no new proxy can be made: the click keeps its plain type (nothing breaks)
+  local fresh = newFrame("Button", "CC_TestFreshFrame")
+  inCombat = true
+  local t2, mt2 = S.HealAssistUngate(fresh, "target", "alt-", 1)
+  check(t2 == "target" and mt2 == nil, "r50: no proxy in combat -> unchanged")
+  inCombat = false
+  -- debuff wash: its own frame
+  local wb = kb.haWatch and kb.haWatch.__kids2 and kb.haWatch.__kids2[1]
+  check(wb and wb.haWashF and wb.haWash.__parent == wb.haWashF, "r50: the wash texture sits on its own frame (its alpha = tint strength)")
+  if wb and wb.haWashF then
+    function wb.haWashF:SetAlpha(x) self.__a = x end
+    S.db.global.healAssist.look.dispelWash = 0.3; fire("PLAYER_REGEN_ENABLED")
+    check(wb.haWashF.__a == 0.3, "r50: tint strength goes onto the wash frame's alpha: " .. tostring(wb.haWashF.__a))
+    S.db.global.healAssist.look.dispelWash = 0.15; fire("PLAYER_REGEN_ENABLED")
+  end
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

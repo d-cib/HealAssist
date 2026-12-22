@@ -15,7 +15,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 49
+local REV = 50
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -908,7 +908,11 @@ function RAID.keyAttrs(b, u, forCombat)
     setAttr(b, "ha-key" .. i, kname)
     if kname and u then
       local typ, spell = resolve(kb, u, forCombat)
-      if typ ~= nil then setAttr(b, "type-hakey" .. i, typ); setAttr(b, "spell-hakey" .. i, spell) end
+      if typ ~= nil then
+        local mt
+        if typ == "target" or typ == "togglemenu" then typ, mt = S.HealAssistUngate(b, typ, "-", 0) end    -- a key is never a plain left click
+        setAttr(b, "type-hakey" .. i, typ); setAttr(b, "spell-hakey" .. i, spell); setAttr(b, "macrotext-hakey" .. i, mt)
+      end
     end
     if S.HealAssistLiveAttrs then S.HealAssistLiveAttrs(b, "", "-hakey" .. i, nil) end   -- r47: no live rank
   end
@@ -1201,6 +1205,46 @@ function RAID.check()
 end
 end
 
+-- r50: WoW 12.0.7+ silently drops a "target" or "togglemenu" click on a unit button unless the game's own
+-- click bindings allow that button - only a plain left click (= Target) has one. So Alt + left click
+-- (user 2026-12-22: "Alt targeting not working"), Ctrl + left click, target / menu hover keys and modified
+-- menus did nothing. They go through a hidden SecureActionButton (not gated) instead, reached with a
+-- "/click <name>" macro (EllesmereUI's fix, EllesmereUI_Kick.lua GetSecureTargetProxy / GetSecureMenuProxy).
+-- One proxy per kind per frame; zones use their frame's (same person), the magnifier its own.
+do
+local proxyN = 0
+local function proxyMacro(f, kind)
+  f = f.haParent or f
+  f.haProxy = f.haProxy or {}
+  local p = f.haProxy[kind]
+  if not p then
+    if combat() then return nil end
+    proxyN = proxyN + 1
+    local name = "CC_HealAssistProxy" .. proxyN
+    p = CreateFrame("Button", name, f, "SecureActionButtonTemplate")
+    p:SetAllPoints(f); p:SetAlpha(0)          -- sits on the frame (a menu opens beside it), invisible
+    p:EnableMouse(false)                       -- never takes a real click, only the /click from the macro
+    p:RegisterForClicks("AnyUp")
+    p:SetAttribute("type", kind)
+    for i = 1, 5 do p:SetAttribute("type" .. i, kind) end
+    p:SetAttribute("useparent-unit", true)     -- the frame's person, also after the group changes
+    p:SetAttribute("useOnKeyDown", false)      -- act on the /click's up-click whatever "cast on key down" says
+    p.haMacro = "/click " .. name
+    f.haProxy[kind] = p
+  end
+  return p.haMacro
+end
+S.HealAssistProxyMacro = proxyMacro
+-- a target / menu click the game would drop -> a macro clicking the proxy; returns type, macrotext
+local function ungate(f, typ, pre, btn)
+  if (typ == "target" and not (pre == "" and btn == 1)) or typ == "togglemenu" then
+    local m = proxyMacro(f, typ)
+    if m then return "macro", m end
+  end
+  return typ, nil
+end
+S.HealAssistUngate = ungate
+end
 local function updateClicks(b, forCombat)
   if combat() then return end
   local u = b:GetAttribute("unit")
@@ -1221,8 +1265,11 @@ local function updateClicks(b, forCombat)
       local typ, spell, label, badge = "none", nil, nil, nil
       if u then typ, spell, label, badge = resolve(bind, u, forCombat) end
       if typ ~= nil then   -- nil = keep what's there (in combat: "keep the last rank")
+        local mt
+        typ, mt = S.HealAssistUngate(b, typ, pre, btn)
         setAttr(b, pre .. "type" .. btn, typ)
         setAttr(b, pre .. "spell" .. btn, spell)
+        setAttr(b, pre .. "macrotext" .. btn, mt)
         b.haLabel[bk] = label
       end
       if bk == "|1" then b.haBadgeText = badge end
@@ -1366,6 +1413,7 @@ function S.HealAssistZones(b)
         end
         setAttr(z, pre .. "type" .. btn, typ)
         setAttr(z, pre .. "spell" .. btn, spell)
+        setAttr(z, pre .. "macrotext" .. btn, typ == "macro" and b:GetAttribute(pre .. "macrotext" .. btn) or nil)   -- r50: target / menu proxy
       end
     end
   end
@@ -1911,10 +1959,19 @@ local function makeFrameWatch(b)
   local btn = addSlot(c, "hadispel", b, function(btn)
     local hold = CreateFrame("Frame", nil, btn)          -- textures live on a child placed on the bar
     hold:SetAllPoints(b.hp)
-    hold:SetFrameLevel(b.hp:GetFrameLevel() + 1)
-    local wash = hold:CreateTexture(nil, "ARTWORK")
-    wash:SetAllPoints(hold)
-    wash:SetTexture(WHITE); wash:SetAlpha(L().dispelWash or 0.15)
+    hold:SetFrameLevel(b.hp:GetFrameLevel() + 2)         -- (r50: above the wash frame: icon + border stay on top)
+    -- r50: the game owns the alpha of every texture it tints (AddDispelTypeTexture stamps Alpha, VertexColor
+    -- and Shown - EllesmereUI_AuraKit notes), so a texture's own SetAlpha was ignored and the wash stayed
+    -- solid (user 2026-12-22, tint strength 5%). The wash sits on its own frame and that FRAME's alpha sets
+    -- how strong it is.
+    local washF = CreateFrame("Frame", nil, btn)
+    washF:SetAllPoints(b.hp)
+    washF:SetFrameLevel(b.hp:GetFrameLevel() + 1)
+    washF:SetAlpha(L().dispelWash or 0.15)
+    local wash = washF:CreateTexture(nil, "ARTWORK")
+    wash:SetAllPoints(washF)
+    wash:SetTexture(WHITE)
+    btn.haWashF = washF
     btn:AddDispelTypeTexture(wash, { style = STYLE.PreserveAsset or 3, showWhenHarmful = true, customDispelColorMap = dispelColorMap(nil) })
     local icon = hold:CreateTexture(nil, "OVERLAY")
     icon:SetSize(14, 14); icon:SetPoint("CENTER", hold, "CENTER", 0, 0)
@@ -2255,7 +2312,7 @@ function S.HealAssistAuraWatch(b)
     c:SetShown(l.dispelColor and true or false)
     if b.haWatchUnit ~= u then b.haWatchUnit = u; pcall(c.SetUnit, c, u); if c.UpdateAllAuras then pcall(c.UpdateAllAuras, c) end end
     local w = b.haWatchBtn
-    if w.haWash then w.haWash:SetAlpha(l.dispelWash or 0.15) end
+    if w.haWashF then w.haWashF:SetAlpha(l.dispelWash or 0.15) end
     if w.haIcon then w.haIcon:SetShown(l.dispelText and true or false) end
   end
   for _, d in ipairs(b.haDispel or EMPTY_W) do

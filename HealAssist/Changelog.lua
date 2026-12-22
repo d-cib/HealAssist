@@ -7,7 +7,12 @@
 local _, S = ...
 if S.yield then return end
 S.Changelog = {
-  { v = "next" },
+  { v = "next",
+    fixed = {
+      "Alt + left click targets again, and so do the other target and menu clicks besides a plain left click (Ctrl + left click, right-click menus, raid hover keys) - the game had started ignoring them on frames.",
+      "The debuff tint on the health bar is really see-through now: it stayed solid whatever Bar tint strength was set to.",
+    },
+  },
   { v = "1.0.2",
     added = {
       "Heal-over-time timers: Riptide, Renew, Prayer of Mending, Rejuvenation, Regrowth and Wild Growth show on each frame as a small icon with the seconds left - yours or everyone's, also in combat. Settings on the new Auras tab, and /healassist hots checks what your target has. Riptide and Wild Growth can also be put on your clicks.",
