@@ -7,7 +7,8 @@
 local _, S = ...
 if S.yield then return end
 S.Changelog = {
-  { v = "next",
+  { v = "next" },
+  { v = "1.0.3",
     added = {
       "Layout mode (Frames tab or /healassist layout): move your frames on a grid like EverArrow - each raid group is its own block, Ctrl or Shift + click picks several to drag together, and the party, 10, 20 and 40 sizes each keep their own layout, picked by your group size. It replaces Lock the frames and the drag bar.",
       "Tanks at the top and healers at the bottom of every group - or the whole raid in one sorted list, or off (Frames tab, Sort).",
