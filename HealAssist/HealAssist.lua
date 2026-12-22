@@ -15,7 +15,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 50
+local REV = 51
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -220,6 +220,7 @@ local LOOK = {
   rangeFade = true, rangeAlpha = 0.4, classColor = true, castBy = "id", at = nil, healthText = "percent", selfTest = false, zones = true,
   dispel = "right", dispelSize = 16, dispelColor = true, dispelText = true, dispelMine = true, dispelIdle = 0.3, dispelEngine = true, dispelWash = 0.15, rankRange = 50, hots = true, hotWho = "mine", hotSize = 14, hotMax = 3, hotPos = "TOPLEFT", roles = true, roleSize = 16, debuffs = true, debuffSize = 14, debuffMax = 3, deadRes = true,
   reach = true, reachCH = 12.5, reachWG = 15,
+  sortScope = "group", combatVis = "off", fadeAlpha = 0.35, groupLabels = true, lgrid = true, lsnap = true, lgridSize = 16,
 }
 
 local function defaultBinds(cls)
@@ -1248,9 +1249,12 @@ end
 local function updateClicks(b, forCombat)
   if combat() then return end
   local u = b:GetAttribute("unit")
-  if b.haMag and not u then u = "player" end   -- the magnifier gets its person in combat: its clicks must be ready anyway
+  -- the magnifier gets its person in combat: its clicks must be ready anyway. r51: so must a button that
+  -- has nobody yet at the pull (someone joins in the fight, a raid group block the game fills in combat)
+  local stand = not u and (b.haMag or forCombat) and true or false
+  if stand then u = "player" end
   -- can't read their health out of combat? let the secure click measure the bar instead
-  local blind = u and not b.haMag and exists(u) and (function()
+  local blind = u and not stand and exists(u) and (function()
     local cur, mx = try(UnitHealth, u), try(UnitHealthMax, u)
     return sec(cur, mx) or type(cur) ~= "number"
   end)() or nil
@@ -1564,7 +1568,7 @@ S.HealAssistLiveHandler = liveHandlerAttrs
 -- missing % of a unit from its frame's probe (when the game hides the numbers)
 function S.HealAssistMeasure(u)
   for _, b in ipairs(kids) do
-    if b.probe and b:IsShown() and b:GetAttribute("unit") == u then
+    if b.probe and b:IsVisible() and b:GetAttribute("unit") == u then
       local fw, w = b.full:GetWidth(), b.probe:GetWidth()
       if fw and w and not isSecret(fw) and not isSecret(w) and fw > 0 then return max(0, min(100, (1 - w / fw) * 100)) end
     end
@@ -2474,13 +2478,13 @@ paintBadges = function(b, u, key, show)
   end
 end
 
-local function eachKid(fn) for _, b in ipairs(kids) do if b:IsShown() then fn(b) end end end
+local function eachKid(fn) for _, b in ipairs(kids) do if b:IsVisible() then fn(b) end end end
 -- unit token -> frame, for instant health updates between ticks
 local byUnit = {}
 local function mapUnits()
   for k in pairs(byUnit) do byUnit[k] = nil end
   for _, b in ipairs(kids) do
-    if b:IsShown() then local u = b:GetAttribute("unit"); if u then byUnit[u] = b end end
+    if b:IsVisible() then local u = b:GetAttribute("unit"); if u then byUnit[u] = b end end
   end
 end
 local function collectKids()
@@ -2497,6 +2501,600 @@ local function collectKids()
     end
   end
 end
+
+---------------------------------------------------------------------------
+-- r51: raid groups as their own blocks + layout mode (user: "Always sort tanks to top of group list
+-- and healers to bottom / Update moving it around to layout mode like everarrow has / in layout mode
+-- allow choice of 5/10/20/40 man group configurations / Allow moving of groups around individually
+-- and grouping them to move together with a multi select system / Add setting to display group
+-- name/number / Allow setting custom nickname to groups in raids / Hide when not in combat option").
+--   * In a raid each group 1-8 is its own secure group header (own block, own spot) - unless the
+--     sort is "whole raid", then the one big header shows everyone in one role-sorted list.
+--   * Sort: tanks first, healers last (the header's own ASSIGNEDROLE grouping - no addon code in combat).
+--   * One saved layout per group size: 5 (party), 10, 20 and 40 - picked by how many are in the group.
+--   * Which block shows is a state driver ("[group:raid]"), so joining a raid in combat still works;
+--     "Hide out of combat" adds "[nocombat] hide". Spots only move out of combat (the game's rule).
+--   * Layout mode: a mover per block (teal like EverArrow's), grid + snap, Ctrl/Shift-click to pick
+--     several and drag them together. Real frames step aside while it's open; it closes in combat.
+---------------------------------------------------------------------------
+do
+local G = { heads = {}, anchors = {}, kidsOf = {} }
+S.HAG = G
+local NONE = {}
+local ORDER = "TANK,DAMAGER,NONE,HEALER"
+local SIZES = { "5", "10", "20", "40" }
+G.SIZES, G.ORDER = SIZES, ORDER
+local function inRaid() return (IsInRaid and IsInRaid()) and true or false end
+function G.sizeKey()
+  if not inRaid() then return "5" end
+  local n = tonumber(GetNumGroupMembers and GetNumGroupMembers()) or 0
+  if n <= 10 then return "10" elseif n <= 20 then return "20" end
+  return "40"
+end
+function G.groupsFor(k) return (k == "10" and 2) or (k == "20" and 4) or (k == "40" and 8) or 0 end
+function G.sortMode() local v = L().sortScope; return (v == "raid" or v == "off") and v or "group" end
+function G.split() return G.sortMode() ~= "raid" end          -- raid groups as their own blocks
+local function lays() local l = L(); if type(l.layouts) ~= "table" then l.layouts = {} end return l.layouts end
+local function nicks() local l = L(); if type(l.groupNick) ~= "table" then l.groupNick = {} end return l.groupNick end
+G.nicks = nicks
+function G.nick(g)
+  local n = nicks()[g]
+  return (type(n) == "string" and n ~= "") and n or ("Group " .. g)
+end
+-- first `n` letters (not bytes: an accented letter is 2 bytes)
+local function letters(t, n)
+  local out, c = {}, 0
+  for ch in t:gmatch("[\1-\127\192-\253][\128-\191]*") do
+    c = c + 1
+    if c > n then break end
+    out[c] = ch
+  end
+  return table.concat(out)
+end
+function G.setNick(g, text)
+  text = type(text) == "string" and text:gsub("^%s+", ""):gsub("%s+$", "") or ""
+  text = letters(text, 24):gsub("%s+$", "")
+  nicks()[g] = (text ~= "") and text or nil
+end
+-- frame size / shape of a size's layout (10/20/40 look like a raid, 5 like a party)
+local function dimsFor(k)
+  local r, l = RAID.cfg(), L()
+  if r.when == "always" or (r.when ~= "never" and k ~= "5") then return r.w, r.h, r.perCol, r.spacing, "cols" end
+  return l.w, l.h, l.perCol, l.spacing, l.orient
+end
+local function blockWH(k, n)
+  local fw, fh, per, sp, orient = dimsFor(k)
+  local room = select(2, dispelRoom())
+  per = max(1, per or 5)
+  local a, b = min(n, per), ceil(n / per)
+  if orient == "rows" then return a * (fw + sp + room) - sp, b * fh + (b - 1) * sp end
+  return b * (fw + room) + (b - 1) * sp, a * fh + (a - 1) * sp
+end
+G.blockWH = blockWH
+-- the old single spot (Frames tab drag, before r51) - read through a hidden frame placed the same way
+local probe
+local function atAbs()
+  local s = L().scale or 1
+  if not probe then
+    probe = CreateFrame("Frame", nil, UIParent); probe:SetSize(20, 20); probe:SetAlpha(0)
+    if probe.EnableMouse then probe:EnableMouse(false) end
+  end
+  probe:SetScale(s); probe:ClearAllPoints()
+  local at = L().at
+  if type(at) == "table" and at[1] then probe:SetPoint(at[1], UIParent, at[2] or at[1], at[3] or 0, at[4] or 0)
+  else probe:SetPoint("LEFT", UIParent, "LEFT", 260, 80) end
+  local x, y = probe:GetLeft(), probe:GetTop()
+  if type(x) ~= "number" or type(y) ~= "number" then return 300, 600 end
+  return x * s, y * s
+end
+local function stored(k, id)
+  local t = lays()[k]; local p = type(t) == "table" and t[id]
+  if type(p) == "table" and tonumber(p[1]) and tonumber(p[2]) then return p[1], p[2] end
+end
+-- top-left corner of a block in UIParent units (from the screen's bottom left)
+function G.spot(k, id)
+  local x, y = stored(k, id)
+  if x then return x, y, true end
+  local mx, my = stored(k, "main")
+  if not mx then mx, my = stored("5", "main") end      -- the raid starts where you put the party block
+  if not mx then mx, my = atAbs() end
+  if id == "main" then return mx, my, false end
+  local g = tonumber(tostring(id):match("^g(%d)$")) or 1
+  local s = L().scale or 1
+  local w, h = blockWH(k, 5)
+  local _, _, _, sp, orient = dimsFor(k)
+  local gap = max(6, (sp or 2) * 2)
+  if orient == "rows" then return mx, my - (g - 1) * (h + gap + (L().groupLabels and 14 or 0)) * s, false end
+  return mx + (g - 1) * (w + gap) * s, my, false
+end
+function G.store(k, id, x, y)
+  local t = lays()
+  t[k] = type(t[k]) == "table" and t[k] or {}
+  t[k][id] = { floor(x + 0.5), floor(y + 0.5) }
+end
+local function place(f, k, id)
+  local x, y = G.spot(k, id)
+  local s = L().scale or 1
+  f:SetScale(s); f:ClearAllPoints()
+  f:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s, y / s)
+end
+local INIT = [[
+    local h = self:GetParent()
+    self:SetWidth(h:GetAttribute("haW") or 92)
+    self:SetHeight(h:GetAttribute("haH") or 40)
+  ]]
+function G.collect()
+  for g = 1, 8 do
+    local h = G.heads[g]
+    if h then
+      G.kidsOf[g] = G.kidsOf[g] or {}
+      for i = 1, 5 do
+        local b = h:GetAttribute("child" .. i) or _G[h:GetName() .. "UnitButton" .. i]
+        if b and not b.haIndex then
+          b.haIndex = 42 + (g - 1) * 5 + i            -- 43..82 (1-40 main, 41 test frame, 42 magnifier)
+          local ok, err = pcall(styleKid, b)
+          if not ok and S.report then S.report(err) end
+          makeProbe(b, b.haIndex)
+          RAID.wrap(b)
+          kids[#kids + 1] = b
+          G.kidsOf[g][i] = b
+        end
+      end
+    end
+  end
+end
+function G.build()
+  if G.heads[1] or not anchor or combat() then return end
+  local l = L()
+  for g = 1, 8 do
+    local a = CreateFrame("Frame", "CC_HealAssistGA" .. g, UIParent)
+    a:SetSize(20, 20); a:SetClampedToScreen(true)
+    a:SetPoint("TOPLEFT", anchor, "TOPLEFT", 0, 0)
+    local h = CreateFrame("Frame", "CC_HealAssistG" .. g, a, "SecureGroupHeaderTemplate")
+    h:SetPoint("TOPLEFT", a, "TOPLEFT", 0, 0)
+    h:SetAttribute("template", "SecureUnitButtonTemplate")
+    h:SetAttribute("initialConfigFunction", INIT)
+    h:SetAttribute("showRaid", true)
+    h:SetAttribute("showParty", false); h:SetAttribute("showPlayer", false); h:SetAttribute("showSolo", false)
+    h:SetAttribute("groupFilter", tostring(g))
+    h:SetAttribute("haW", l.w); h:SetAttribute("haH", l.h)
+    h:SetAttribute("unitsPerColumn", 5); h:SetAttribute("maxColumns", 1)
+    h:SetAttribute("startingIndex", -4)             -- make the 5 buttons now, never in combat
+    h:Show()
+    h:SetAttribute("startingIndex", 1)
+    h:Hide()
+    a.lbl = UI:Text(a, "", "small", "LEFT"); a.lbl:SetPoint("BOTTOMLEFT", a, "TOPLEFT", 1, 2); a.lbl:Hide()
+    G.anchors[g], G.heads[g] = a, h
+  end
+  G.collect()
+end
+-- show / hide by state driver: the game flips it at once (also in combat) when you join or leave a raid
+local function drive(f, cond)
+  if f.haVis == cond then return end
+  if RegisterStateDriver then
+    if UnregisterStateDriver then UnregisterStateDriver(f, "visibility") end
+    RegisterStateDriver(f, "visibility", cond)
+  elseif cond == "hide" then f:Hide() else f:Show() end
+  f.haVis = cond
+end
+G.drive = drive
+function G.vis()
+  if not header or combat() then return end
+  local l = L()
+  local base = l.on and not test.on and classMode() ~= "off" and not G.editing
+  local pre = (l.combatVis == "hide") and "[nocombat] hide; " or ""
+  local split = G.split()
+  drive(header, base and (pre .. (split and "[group:raid] hide; show" or "show")) or "hide")
+  for g = 1, 8 do
+    local h = G.heads[g]
+    if h then drive(h, (base and split) and (pre .. "[group:raid] show; hide") or "hide") end
+  end
+  local me = S.HealAssistSelfBtn
+  if me then drive(me, (l.on and l.selfTest and not G.editing) and (pre .. "show") or "hide") end
+end
+function G.fade(fighting)
+  local l = L()
+  if fighting == nil then fighting = G.fighting or combat() end
+  local a = (l.combatVis == "fade" and not fighting and not test.on and not G.editing) and max(0.05, min(1, tonumber(l.fadeAlpha) or 0.35)) or 1
+  if anchor then anchor:SetAlpha(a) end
+  for g = 1, 8 do if G.anchors[g] then G.anchors[g]:SetAlpha(a) end end
+end
+-- sort attributes: changed on a hidden header (the header re-sorts when it shows again)
+local function setSort(h, main)
+  local role = G.sortMode() ~= "off" and not G.roleBroken
+  local sig = role and "role" or "plain"
+  if h.haSortSig == sig then return end
+  if UnregisterStateDriver then UnregisterStateDriver(h, "visibility") end
+  h.haVis = nil
+  h:Hide()
+  if role then h:SetAttribute("groupBy", "ASSIGNEDROLE"); h:SetAttribute("groupingOrder", ORDER)
+  elseif main then h:SetAttribute("groupBy", "GROUP"); h:SetAttribute("groupingOrder", "1,2,3,4,5,6,7,8")
+  else h:SetAttribute("groupBy", nil); h:SetAttribute("groupingOrder", nil) end
+  h:SetAttribute("sortMethod", "INDEX")
+  h.haSortSig = sig
+end
+-- out of combat only (from applyLayout): spots, shapes, sorting, visibility, fade
+function G.apply()
+  if not anchor or combat() then return end
+  if not G.heads[1] then
+    local ok, err = pcall(G.build)
+    if not ok then if S.report then S.report(err) end end
+  end
+  local l = L()
+  local k = G.sizeKey()
+  G.lastKey = k
+  local s = l.scale or 1
+  if stored(k, "main") or stored("5", "main") then place(anchor, k, "main")
+  else
+    anchor:SetScale(s); anchor:ClearAllPoints()
+    local at = l.at
+    if type(at) == "table" and at[1] then anchor:SetPoint(at[1], UIParent, at[2] or at[1], at[3] or 0, at[4] or 0)
+    else anchor:SetPoint("LEFT", UIParent, "LEFT", 260, 80) end
+  end
+  setSort(header, true)
+  local fw, fh, per, sp, orient = RAID.dims()
+  local room = select(2, dispelRoom())
+  per = max(1, per or 5)
+  for g = 1, 8 do
+    local a, h = G.anchors[g], G.heads[g]
+    if a and h then
+      -- in a party the group blocks wait at the 10 layout's spots: joining a raid in combat shows them there
+      place(a, k == "5" and "10" or k, "g" .. g)
+      setSort(h, false)
+      h:SetAttribute("haW", fw); h:SetAttribute("haH", fh)
+      if orient == "rows" then
+        h:SetAttribute("point", "LEFT"); h:SetAttribute("xOffset", sp + room); h:SetAttribute("yOffset", 0)
+        h:SetAttribute("columnAnchorPoint", "TOP"); h:SetAttribute("columnSpacing", sp)
+      else
+        h:SetAttribute("point", "TOP"); h:SetAttribute("xOffset", 0); h:SetAttribute("yOffset", -sp)
+        h:SetAttribute("columnAnchorPoint", "LEFT"); h:SetAttribute("columnSpacing", sp + room)
+      end
+      h:SetAttribute("unitsPerColumn", per)
+      h:SetAttribute("maxColumns", ceil(5 / per))
+    end
+  end
+  G.vis()
+  G.fade()
+  G.roleCheck()
+end
+-- Forever can keep roles secret from addons: if the game's role sort then can't lay the frames out,
+-- go back to plain group order (once, with a note) rather than show nothing
+function G.roleCheck()
+  if G.roleBroken or G.sortMode() == "off" or combat() then return end
+  local n = tonumber(GetNumGroupMembers and GetNumGroupMembers()) or 0
+  if n < 1 then return end
+  local hs = { header }
+  for g = 1, 8 do hs[#hs + 1] = G.heads[g] end
+  local any, filled = false, false
+  for _, h in ipairs(hs) do
+    if h and h:IsVisible() then
+      any = true
+      local c = h:GetAttribute("child1")
+      if c and c:GetAttribute("unit") then filled = true break end
+    end
+  end
+  if any and not filled then
+    G.roleBroken = true
+    S:Print("HealAssist: the game didn't lay out the frames sorted by role here - showing them in group order instead.")
+    if S.HealAssistLayout then S.HealAssistLayout() end
+  end
+end
+-- r51 Hide out of combat: at the pull (the last moment before the lock) the blocks are shown by hand,
+-- so the game fills in who is in them and the clicks / cure buttons below get real people
+function G.preCombat()
+  local l = L()
+  if l.combatVis ~= "hide" or not header or not l.on or test.on or classMode() == "off" or G.editing then return end
+  local split = G.split() and inRaid()
+  if not split then header:Show() end
+  for g = 1, 8 do local h = G.heads[g]; if h then h:SetShown(split) end end
+  G.roleCheck()                        -- hidden till now, so the role sort is first seen here (still before the lock)
+end
+-- joined / left a raid or it grew past 10 / 20: that size's layout (after combat if needed)
+function G.roster()
+  if not anchor then return end
+  if G.sizeKey() ~= G.lastKey and S.HealAssistLayout then S.HealAssistLayout() end
+end
+function G.anyVisible()
+  for g = 1, 8 do local h = G.heads[g]; if h and h:IsVisible() then return true end end
+  return false
+end
+-- group names above each block (display only, so also in combat)
+function G.labels()
+  local on = L().groupLabels and inRaid()
+  for g = 1, 8 do
+    local a, h = G.anchors[g], G.heads[g]
+    if a and a.lbl then
+      local show = false
+      if on and h:IsVisible() then
+        for _, b in ipairs(G.kidsOf[g] or NONE) do if b:IsVisible() and b:GetAttribute("unit") then show = true break end end
+      end
+      if show then
+        local t = G.nick(g)
+        if a.lbl.haText ~= t then a.lbl:SetText(t); a.lbl.haText = t end
+      end
+      if a.lbl:IsShown() ~= show then a.lbl:SetShown(show) end
+    end
+  end
+end
+
+-- layout mode ---------------------------------------------------------------
+local LM = { movers = {}, sel = {}, shown = {} }
+G.LM = LM
+local function gridSize() return max(8, min(64, tonumber(L().lgridSize) or 16)) end
+local function moverIds(k)
+  if k == "5" or not G.split() then return { "main" } end
+  local t = {}
+  for g = 1, 8 do t[#t + 1] = "g" .. g end      -- all 8: a 10 can still have someone in group 3
+  return t
+end
+G.moverIds = moverIds
+local function extra(k, id)
+  local g = tonumber(tostring(id):match("^g(%d)$"))
+  return g ~= nil and g > G.groupsFor(k)
+end
+local function moverLabel(k, id)
+  if id == "main" then return (k == "5") and "Party" or "Raid (one sorted list)" end
+  local t = G.nick(tonumber(id:sub(2)) or 1)
+  if extra(k, id) then return "|cff888888" .. t .. " (spare in a " .. k .. ")|r" end
+  return "|cff4fd1c5" .. t .. "|r"
+end
+local function paintMovers()
+  for _, m in ipairs(LM.shown) do
+    local on, ex = LM.sel[m.id], extra(LM.k, m.id)
+    if on then m.fill:SetColorTexture(1, 0.82, 0, 0.18)
+    elseif ex then m.fill:SetColorTexture(0.5, 0.5, 0.5, 0.05)
+    else m.fill:SetColorTexture(0.31, 0.82, 0.77, 0.08) end
+    for _, e in ipairs(m.edges) do
+      if on then e:SetColorTexture(1, 0.82, 0, 1)
+      elseif ex then e:SetColorTexture(0.5, 0.5, 0.5, 0.6)
+      else e:SetColorTexture(0.31, 0.82, 0.77, 0.9) end
+    end
+  end
+end
+LM.paint = paintMovers
+local function slots(m, k, n)
+  local fw, fh, per, sp, orient = dimsFor(k)
+  local room = select(2, dispelRoom())
+  per = max(1, per or 5)
+  for i = 1, max(n, #m.slots) do
+    local t = m.slots[i]
+    if i <= n then
+      if not t then t = m:CreateTexture(nil, "BORDER"); m.slots[i] = t end
+      local q = i - 1
+      local col, row = floor(q / per), q % per
+      local x, y
+      if orient == "rows" then x, y = row * (fw + sp + room), -col * (fh + sp)
+      else x, y = col * (fw + room + sp), -row * (fh + sp) end
+      t:ClearAllPoints(); t:SetPoint("TOPLEFT", m, "TOPLEFT", x + 1, y - 1); t:SetSize(max(1, fw - 2), max(1, fh - 2))
+      t:SetColorTexture(0.6, 0.6, 0.6, 0.18); t:Show()
+    elseif t then t:Hide() end
+  end
+end
+local function dropMovers(m)
+  local s = LM.root:GetScale() or 1
+  local x, y = m:GetLeft(), m:GetTop()
+  if type(x) ~= "number" or type(y) ~= "number" then return end
+  local ax, ay = x * s, y * s
+  if L().lsnap ~= false then local gs = gridSize(); ax, ay = floor(ax / gs + 0.5) * gs, floor(ay / gs + 0.5) * gs end
+  local dx, dy = ax - x * s, ay - y * s
+  local moves = {}                                -- read every spot first: the others hang on this one
+  for _, o in ipairs(LM.shown) do
+    if o == m or LM.sel[o.id] then
+      local ox, oy = o:GetLeft(), o:GetTop()
+      if type(ox) == "number" and type(oy) == "number" then moves[#moves + 1] = { o, ox * s + dx, oy * s + dy } end
+    end
+  end
+  for _, mv in ipairs(moves) do
+    local o, nx, ny = mv[1], mv[2], mv[3]
+    G.store(LM.k, o.id, nx, ny)
+    o:ClearAllPoints(); o:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", nx / s, ny / s)
+  end
+end
+LM.drop = dropMovers
+local function modDown() return (IsControlKeyDown and IsControlKeyDown()) or (IsShiftKeyDown and IsShiftKeyDown()) end
+local function mover(i)
+  local m = LM.movers[i]
+  if m then return m end
+  m = CreateFrame("Button", "CC_HealAssistMover" .. i, LM.root)
+  m:SetMovable(true); m:SetClampedToScreen(true); m:EnableMouse(true)
+  if m.SetDontSavePosition then m:SetDontSavePosition(true) end
+  m:RegisterForClicks("LeftButtonUp"); m:RegisterForDrag("LeftButton")
+  m.fill = m:CreateTexture(nil, "BACKGROUND"); m.fill:SetAllPoints()
+  m.edges = {}
+  for e = 1, 4 do m.edges[e] = m:CreateTexture(nil, "BORDER") end
+  local E = m.edges
+  E[1]:SetPoint("TOPLEFT"); E[1]:SetPoint("TOPRIGHT"); E[1]:SetHeight(1)
+  E[2]:SetPoint("BOTTOMLEFT"); E[2]:SetPoint("BOTTOMRIGHT"); E[2]:SetHeight(1)
+  E[3]:SetPoint("TOPLEFT"); E[3]:SetPoint("BOTTOMLEFT"); E[3]:SetWidth(1)
+  E[4]:SetPoint("TOPRIGHT"); E[4]:SetPoint("BOTTOMRIGHT"); E[4]:SetWidth(1)
+  m.slots = {}
+  m.label = UI:Text(m, "", "small", "LEFT"); m.label:SetPoint("BOTTOMLEFT", m, "TOPLEFT", 1, 2)
+  m:SetScript("OnClick", function(self)
+    if self.haDropAt and (GetTime() - self.haDropAt) < 0.3 then self.haDropAt = nil return end   -- the click that ends a drag
+    if modDown() then LM.sel[self.id] = (not LM.sel[self.id]) or nil
+    else wipe(LM.sel); LM.sel[self.id] = true end
+    paintMovers()
+  end)
+  m:SetScript("OnDragStart", function(self)
+    if combat() then return end
+    if not LM.sel[self.id] then
+      if not modDown() then wipe(LM.sel) end
+      LM.sel[self.id] = true
+    end
+    paintMovers()
+    local x0, y0 = self:GetLeft(), self:GetTop()
+    for _, o in ipairs(LM.shown) do                -- the rest of the pick follows this one
+      if o ~= self and LM.sel[o.id] then
+        local ox, oy = o:GetLeft(), o:GetTop()
+        if type(x0) == "number" and type(ox) == "number" then
+          o:ClearAllPoints(); o:SetPoint("TOPLEFT", self, "TOPLEFT", ox - x0, oy - y0)
+        end
+      end
+    end
+    self.haMoving = true
+    self:StartMoving()
+  end)
+  m:SetScript("OnDragStop", function(self)
+    if not self.haMoving then return end
+    self.haMoving = nil
+    self:StopMovingOrSizing()
+    self.haDropAt = GetTime()
+    dropMovers(self)
+  end)
+  LM.movers[i] = m
+  return m
+end
+local function drawGrid()
+  local on = LM.on and L().lgrid ~= false
+  if not LM.gridF then
+    if not on then return end
+    local gf = CreateFrame("Frame", "CC_HealAssistLayoutGrid", UIParent)
+    gf:SetAllPoints(UIParent); gf:SetFrameStrata("BACKGROUND")
+    if gf.EnableMouse then gf:EnableMouse(false) end
+    gf.lines = {}
+    LM.gridF = gf
+  end
+  local gf = LM.gridF
+  for _, t in ipairs(gf.lines) do t:Hide() end
+  if not on then gf:Hide() return end
+  gf:Show()
+  local W2, H2 = tonumber(UIParent:GetWidth()) or 1920, tonumber(UIParent:GetHeight()) or 1080
+  local gs, n = gridSize(), 0
+  local function line(vert, at, strong)
+    n = n + 1
+    local t = gf.lines[n]
+    if not t then t = gf:CreateTexture(nil, "BACKGROUND"); gf.lines[n] = t end
+    t:ClearAllPoints()
+    if strong then t:SetColorTexture(0.31, 0.82, 0.77, 0.5) else t:SetColorTexture(1, 1, 1, 0.1) end
+    if vert then t:SetPoint("BOTTOMLEFT", gf, "BOTTOMLEFT", at, 0); t:SetSize(strong and 2 or 1, H2)
+    else t:SetPoint("BOTTOMLEFT", gf, "BOTTOMLEFT", 0, at); t:SetSize(W2, strong and 2 or 1) end
+    t:Show()
+  end
+  for x = gs, W2, gs do line(true, x) end
+  for y = gs, H2, gs do line(false, y) end
+  line(true, floor(W2 / 2), true); line(false, floor(H2 / 2), true)
+end
+LM.drawGrid = drawGrid
+local panelRefresh
+function LM.refresh()
+  if not LM.on or not LM.root then return end
+  local k = LM.k or G.sizeKey()
+  LM.k = k
+  local ids = moverIds(k)
+  local s = L().scale or 1
+  LM.root:SetScale(s)
+  wipe(LM.shown)
+  local keep = {}
+  for i, id in ipairs(ids) do
+    local m = mover(i)
+    m.id = id
+    local n = (id == "main") and ((k == "5") and 5 or (tonumber(k) or 5)) or 5
+    local w, h = blockWH(k, n)
+    m:SetSize(w, h)
+    local x, y = G.spot(k, id)
+    m:ClearAllPoints(); m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / s, y / s)
+    m.label:SetText(moverLabel(k, id))
+    slots(m, k, n)
+    m:Show()
+    LM.shown[#LM.shown + 1] = m
+    keep[id] = true
+  end
+  for i = #ids + 1, #LM.movers do LM.movers[i]:Hide() end
+  for id in pairs(LM.sel) do if not keep[id] then LM.sel[id] = nil end end
+  paintMovers()
+  drawGrid()
+  if panelRefresh then panelRefresh() end
+end
+local function panel()
+  if LM.box then return LM.box end
+  local f = CreateFrame("Frame", "CC_HealAssistLayoutBox", UIParent, BACKDROP_T)
+  f:SetSize(320, 272); f:SetPoint("TOP", UIParent, "TOP", 0, -110)
+  f:SetFrameStrata("DIALOG"); f:SetClampedToScreen(true)
+  f:SetMovable(true); f:EnableMouse(true); f:RegisterForDrag("LeftButton")
+  f:SetScript("OnDragStart", function(self) self:StartMoving() end)
+  f:SetScript("OnDragStop", function(self) self:StopMovingOrSizing() end)
+  if f.SetBackdrop then
+    f:SetBackdrop({ bgFile = WHITE, edgeFile = WHITE, edgeSize = 1 })
+    f:SetBackdropColor(0.05, 0.05, 0.06, 0.95); f:SetBackdropBorderColor(0.31, 0.82, 0.77, 1)
+  end
+  local title = UI:Text(f, "|cff4fd1c5HealAssist layout|r", "normal"); title:SetPoint("TOP", 0, -10)
+  f.which = UI:Text(f, "", "small"); f.which:SetPoint("TOPLEFT", 14, -32); f.which:SetWidth(292); f.which:SetJustifyH("LEFT")
+  if f.which.SetWordWrap then f.which:SetWordWrap(false) end
+  f.sizes = {}
+  for i, k in ipairs(SIZES) do
+    local b = UI:Button(f, k == "5" and "5 (party)" or k, 68, 22, function()
+      LM.k = k; wipe(LM.sel); LM.refresh()
+    end, (k == "5") and "The layout for a party (and when you're on your own)." or ("The layout for a raid of up to " .. k .. " people."))
+    b:SetPoint("TOPLEFT", 14 + (i - 1) * 74, -54)
+    f.sizes[k] = b
+  end
+  f.grid = UI:Check(f, "Show grid", L().lgrid ~= false, function(v) L().lgrid = v; drawGrid() end)
+  f.grid:SetPoint("TOPLEFT", 14, -86)
+  f.snap = UI:Check(f, "Snap to grid", L().lsnap ~= false, function(v) L().lsnap = v end, "On: a block lands on the nearest grid line when you let go.")
+  f.snap:SetPoint("TOPLEFT", 160, -86)
+  f.gs = UI:Slider(f, 290, "Grid size", 8, 64, 4, gridSize(), function(v) L().lgridSize = v; drawGrid() end)
+  f.gs:SetPoint("TOPLEFT", 14, -116)
+  local hint = UI:Text(f, "|cffaaaaaaDrag a block to move it. Ctrl or Shift + click picks several (gold) - drag one of them and the rest come along. Each size keeps its own layout.|r", "small")
+  hint:SetPoint("TOPLEFT", 14, -150); hint:SetWidth(292); hint:SetJustifyH("LEFT")
+  f.note = UI:Text(f, "", "small"); f.note:SetPoint("TOPLEFT", 14, -192); f.note:SetWidth(292); f.note:SetJustifyH("LEFT")
+  local all = UI:Button(f, "Select all", 90, 22, function() for _, m in ipairs(LM.shown) do LM.sel[m.id] = true end paintMovers() end)
+  all:SetPoint("BOTTOMLEFT", 12, 12)
+  local reset = UI:Button(f, "Reset size", 90, 22, function()
+    local t = lays(); t[LM.k] = nil; LM.refresh()
+  end, "Puts this size's blocks back in their starting spots (next to each other).")
+  reset:SetPoint("LEFT", all, "RIGHT", 8, 0)
+  local done = UI:PrimaryButton(f, "Done", 90, 22, function() G.layout(false) end)
+  done:SetPoint("BOTTOMRIGHT", -12, 12)
+  f:SetScript("OnHide", function() if LM.on then G.layout(false) end end)   -- Escape closes it too
+  if UISpecialFrames then table.insert(UISpecialFrames, "CC_HealAssistLayoutBox") end
+  LM.box = f
+  return f
+end
+panelRefresh = function()
+  local f = LM.box
+  if not f then return end
+  local k, now = LM.k, G.sizeKey()
+  local name = (k == "5") and "party (5)" or (k .. "-person raid")
+  f.which:SetText("Editing the |cffffd100" .. name .. "|r layout" .. (k == now and " |cff55ff55(your group now)|r" or ""))
+  f.note:SetText((k ~= "5" and not G.split()) and "|cffffd100Sort is \"Same, whole raid in one list\", so the raid is one block. Pick \"Tanks top, healers bottom\" or \"Off\" (Frames tab) to move groups one by one.|r" or "")
+  for kk, b in pairs(f.sizes) do
+    local t = (kk == "5") and "5 (party)" or kk
+    b:SetText(kk == k and ("|cffffd100> " .. t .. " <|r") or t)
+  end
+end
+function G.layout(on)
+  if on == nil then on = not LM.on end
+  on = on and true or false
+  if on and combat() then S:Print("HealAssist: layout mode works out of combat only.") return end
+  if on == LM.on then return end
+  if on and not anchor and S.HealAssistBuildFrames then S.HealAssistBuildFrames() end
+  if not anchor then return end
+  if on and test.on and S.HealAssistTest then S.HealAssistTest(false) end
+  LM.on = on
+  G.editing = on
+  if on then
+    if not LM.root then
+      LM.root = CreateFrame("Frame", "CC_HealAssistLayoutRoot", UIParent)
+      LM.root:SetAllPoints(UIParent); LM.root:SetFrameStrata("HIGH")
+    end
+    LM.k = G.sizeKey(); wipe(LM.sel)
+    LM.root:Show()
+    panel():Show()
+    LM.refresh()
+    S:Print("HealAssist layout mode: drag the blocks, then Done (or Escape).")
+  else
+    for _, m in ipairs(LM.shown) do      -- let go of a block still being dragged (and keep where it is)
+      if m.haMoving then m.haMoving = nil; m:StopMovingOrSizing(); pcall(dropMovers, m) end
+    end
+    if LM.root then LM.root:Hide() end
+    if LM.box and LM.box:IsShown() then LM.box:Hide() end
+    drawGrid()
+  end
+  if S.HealAssistLayout then S.HealAssistLayout() end
+  if S.RefreshHealAssist then S:RefreshHealAssist() end
+end
+end
+
 
 local function applyLayout()
   if not header then return end
@@ -2529,13 +3127,13 @@ local function applyLayout()
   header:SetAttribute("unitsPerColumn", perCol)
   header:SetAttribute("maxColumns", ceil(40 / max(1, perCol)))
   RAID.layoutMag()
-  header:SetAttribute("showSolo", (l.solo or not l.locked) and true or false)
-  if S.HealAssistSelfBtn then S.HealAssistSelfBtn:SetShown(l.on and l.selfTest and true or false) end
-  if l.on and not test.on and classMode() ~= "off" then header:Show() else header:Hide() end
+  header:SetAttribute("showSolo", l.solo and true or false)
+  S.HAG.apply()                      -- r51: spot per group size, raid group blocks, sorting, show / hide / fade
   if test.on then placeTest() end
-  anchor.handle:SetShown(not l.locked)
+  anchor.handle:SetShown(false)      -- r51: moving is layout mode now (CMD layout / Frames tab)
   liveHandlerAttrs()
   for _, b in ipairs(kids) do updateClicks(b) end
+  if S.HAG.LM.on then S.HAG.LM.refresh() end   -- sizes / scale / sort changed while layout mode is open
 end
 S.HealAssistLayout = applyLayout
 
@@ -2549,13 +3147,14 @@ local testTickRef
 local function tick()
   if testTickRef then testTickRef() end
   if S.HealAssistReachTick then pcall(S.HealAssistReachTick) end      -- display only: never stops the paint
-  if not header or not header:IsShown() then return end
+  if header then S.HAG.labels() end
+  if not header or not (header:IsVisible() or S.HAG.anyVisible()) then return end
   local fight = combat()
   tickN = tickN + 1
   mapUnits()
   local clicks = not fight and (tickN % 2 == 1)    -- clicks every 0.3 s, the look every 0.15 s
   for _, b in ipairs(kids) do                       -- (a plain loop: no new function every tick)
-    if b:IsShown() then
+    if b:IsVisible() then
       if clicks then updateClicks(b) end
       paint(b)
     end
@@ -2771,7 +3370,7 @@ function S.HealAssistTest(on, size)
   if test.on then
     for i = 1, test.size do testFrame(i) end
     placeTest()
-    if header then header:Hide() end
+    S.HAG.vis(); S.HAG.fade()          -- the real frames step aside (state drivers: "hide")
     testTick()
   else
     for _, b in ipairs(test.frames) do b:Hide() end
@@ -2821,6 +3420,8 @@ buildFrames = function()
   header:Show()
   header:SetAttribute("startingIndex", 1)
   collectKids()
+  local okG, errG = pcall(S.HAG.build)      -- r51: the 8 raid group blocks (5 buttons each, made now)
+  if not okG and S.report then S.report(errG) end
   -- the updates start first, so nothing below can leave the frames blank
   if not ticker then ticker = C_Timer.NewTicker(0.15, S.PerfWrap and S.PerfWrap("HealAssist  0.15 s tick", S.HealAssistTick) or S.HealAssistTick) end
   -- test frame: always you, even in a group (index 41 = outside the group heal count)
@@ -2854,6 +3455,7 @@ buildFrames = function()
   if RAID.mag then RAID.wrap(RAID.mag) end
   applyLayout()
 end
+S.HealAssistBuildFrames = function() buildFrames() end
 
 ---------------------------------------------------------------------------
 -- r48: group-heal reach (user: "anyone that could be hit to glow so I can find a target within
@@ -2961,7 +3563,7 @@ local function reachFrames()
   if test.on then
     for i = 1, test.size do local b = test.frames[i]; if b and b:IsShown() then out[#out + 1] = b end end
   else
-    for _, b in ipairs(kids) do if b:IsShown() and b:GetAttribute("unit") then out[#out + 1] = b end end
+    for _, b in ipairs(kids) do if b:IsVisible() and b:GetAttribute("unit") then out[#out + 1] = b end end
   end
   return out
 end
@@ -3212,14 +3814,20 @@ refreshRanks = function()
 end
 S:On("PLAYER_REGEN_DISABLED", function()
   -- the last moment we may still change clicks (they keep what they cast; nothing depends on health)
+  S.HAG.fighting = true                  -- (InCombatLockdown is still false here)
   if not header then return end
+  if S.HAG.LM.on then S.HAG.layout(false); S:Print("HealAssist: layout mode closed (combat).") end
   if test.on then S.HealAssistTest(false); S:Print("HealAssist: test mode ended (combat).") end
+  S.HAG.preCombat()
+  S.HAG.fade(true)
   for _, b in ipairs(kids) do pcall(updateClicks, b, true) end
   if RAID.mag then pcall(updateClicks, RAID.mag, true) end
 end)
 S:On("PLAYER_REGEN_ENABLED", function()
+  S.HAG.fighting = false
   if not header then return end
   if pending then applyLayout() end
+  S.HAG.fade(false)
   for _, b in ipairs(kids) do updateClicks(b) end
 end)
 -- these come in bursts (switching specs fires SPELLS_CHANGED many times): one refresh for all of them
@@ -3242,7 +3850,7 @@ local function onHealth(_, u)
     if combat() then paintBadges(me, "player", primaryKey(), not bool(try(UnitIsDeadOrGhost, "player"))) end
   end
   local b = u and byUnit[u]
-  if not b or not b:IsShown() or b:GetAttribute("unit") ~= u then return end
+  if not b or not b:IsVisible() or b:GetAttribute("unit") ~= u then return end
   paintHealth(b, u)
   if combat() then
     local st = bool(try(UnitIsDeadOrGhost, u))
@@ -3258,6 +3866,7 @@ S:On("GROUP_ROSTER_UPDATE", function()
   RAID.roleReset()                                -- who is in which frame / which role may have changed
   if not header then return end
   RAID.check()                                    -- joined / left a raid: raid layout (after combat if needed)
+  S.HAG.roster()                                  -- r51: grew past 10 / 20, joined or left: that size's layout
   if not combat() then for _, b in ipairs(kids) do updateClicks(b) end end
 end)
 S:Listen("LOGIN", function()
@@ -3954,7 +4563,9 @@ local function buildLook(p)
   end
   p.checks = {}
   p.checks.on = chk("Show the HealAssist frames", "on", nil, function(v) if v and not anchor then if combat() then S:Print("HealAssist: the frames appear after combat.") else buildFrames() end end end)
-  p.checks.locked = chk("Lock the frames", "locked", "Unlocked: a bar above the frames lets you drag them (and your own frame shows even when solo).")
+  p.layoutBtn = UI:Button(p, "Layout mode...", 150, 22, function() if not combat() and win then win:Hide() end; S.HAG.layout(true) end,
+    { "Move the frames: a block for the party, or one per raid group, on a grid.", "Ctrl or Shift + click picks several blocks to drag together. The 5, 10, 20 and 40 sizes each keep their own layout.", CMD .. " layout" })
+  p.layoutBtn:SetPoint("TOPLEFT", 16, y); y = y - 26
   p.checks.deadRes = UI:Check(p, "Click a dead person to revive", L().deadRes, function(v) L().deadRes = v; refreshAll() end,
     "Any click on a dead person's frame casts your revive (Ancestral Spirit, Resurrection, Redemption or Rebirth) - any button, any modifier, also in combat.")
   p.checks.deadRes:SetPoint("TOPLEFT", 300, y + 26)
@@ -3994,14 +4605,29 @@ local function buildLook(p)
   p.sliders.roleSize = UI:Slider(p, W - 40, "Role icon size", 8, 28, 1, L().roleSize, function(v) L().roleSize = v; applyLayout(); refreshAll(); if test.on then placeTest() end end)
   p.sliders.roleSize:SetPoint("TOPLEFT", 16, y); y = y - 28
   local ol = UI:Text(p, "Layout:", "small"); ol:SetPoint("TOPLEFT", 16, y - 5)
-  p.orient = UI:Dropdown(p, 220, { { value = "cols", text = "Columns (party goes down)" }, { value = "rows", text = "Rows (party goes across)" } }, L().orient,
-    function(v) L().orient = v; applyLayout() end)
-  p.orient:SetPoint("TOPLEFT", 152, y); y = y - 30
+  p.orient = UI:Dropdown(p, 140, { { value = "cols", text = "Columns (down)" }, { value = "rows", text = "Rows (across)" } }, L().orient,
+    function(v) L().orient = v; applyLayout(); if S.HAG.LM.on then S.HAG.LM.refresh() end end)
+  p.orient:SetPoint("TOPLEFT", 152, y)
+  -- r51: tanks first, healers last
+  local so = UI:Text(p, "Sort:", "small"); so:SetPoint("TOPLEFT", 304, y - 5)
+  p.sort = UI:Dropdown(p, 220, { { value = "group", text = "Tanks top, healers bottom" }, { value = "raid", text = "Same, whole raid in one list" }, { value = "off", text = "Off (group order)" } }, S.HAG.sortMode(),
+    function(v) L().sortScope = v; applyLayout(); if S.HAG.LM.on then S.HAG.LM.refresh() end; p:Refresh() end)
+  p.sort:SetPoint("TOPLEFT", 350, y)
+  UI:Tip(p.sort, "Sort", { "Tanks top, healers bottom: inside every group (in a raid each group is its own block you can move).",
+    "Whole raid in one list: everyone in one block, sorted by role - groups can't be moved one by one then.", "Off: the game's group order." })
+  y = y - 30
   local hl = UI:Text(p, "Health text:", "small"); hl:SetPoint("TOPLEFT", 16, y - 5)
-  p.htext = UI:Dropdown(p, 220, { { value = "percent", text = "Percent (87%)" }, { value = "deficit", text = "Missing (-1.2k)" },
+  p.htext = UI:Dropdown(p, 140, { { value = "percent", text = "Percent (87%)" }, { value = "deficit", text = "Missing (-1.2k)" },
     { value = "current", text = "Current health" }, { value = "none", text = "None" } }, L().healthText,
     function(v) L().healthText = v end)
-  p.htext:SetPoint("TOPLEFT", 152, y); y = y - 30
+  p.htext:SetPoint("TOPLEFT", 152, y)
+  -- r51: out of combat
+  local oc = UI:Text(p, "Out of combat:", "small"); oc:SetPoint("TOPLEFT", 304, y - 5)
+  p.ooc = UI:Dropdown(p, 150, { { value = "off", text = "Show" }, { value = "fade", text = "Fade" }, { value = "hide", text = "Hide" } }, L().combatVis,
+    function(v) L().combatVis = v; applyLayout() end)
+  p.ooc:SetPoint("TOPLEFT", 400, y)
+  UI:Tip(p.ooc, "Out of combat", { "Show: always there. Fade: see-through until a fight starts. Hide: the frames only come up in combat.", "In combat they're always fully shown." })
+  y = y - 30
   p.status = UI:Text(p, "", "small"); p.status:SetPoint("TOPLEFT", 16, y); p.status:SetWidth(W - 32); p.status:SetJustifyH("LEFT")
   p.test = UI:PrimaryButton(p, "Test mode", 130, 24, function() S.HealAssistTest() end,
     "A made-up group whose health changes on its own: watch the marks and text follow your settings live. Left-click a test frame to heal it with the shown rank, right-click to hit it.")
@@ -4014,6 +4640,7 @@ local function buildLook(p)
     for k, c in pairs(self.checks) do c:SetChecked(L()[k] and true or false) end
     for k, s in pairs(self.sliders) do s:SetValue(L()[k]) end
     self.orient:SetValue(L().orient); self.htext:SetValue(L().healthText)
+    self.sort:SetValue(S.HAG.sortMode()); self.ooc:SetValue(L().combatVis or "off")
     local rk = S.HealAssistReachKey and S.HealAssistReachKey()
     self.reachYd:SetShown(rk == "CH" or rk == "WG")
     if rk == "WG" then self.reachYd:SetValue(L().reachWG) else self.reachYd:SetValue(L().reachCH) end
@@ -4207,6 +4834,30 @@ local function buildRaid(p)
   p.hotPos = UI:Dropdown(c, 140, RAID.CORNERS, R().hotPos, function(v) R().hotPos = v; changed() end)
   p.hotPos:SetPoint("TOPLEFT", 200, y); y = y - 32
   slider("Raid HoT icon size", "hotSize", 8, 24, 1)
+  -- r51: group names above each raid group block, with your own nicknames
+  y = y - 6
+  p.c_groupLabels = UI:Check(c, "Show group names above the raid groups", L().groupLabels, function(v) L().groupLabels = v; applyLayout() end,
+    "\"Group 1\", \"Group 2\"... above each group's block - or the nickname you give it below. Also in layout mode.")
+  p.c_groupLabels:SetPoint("TOPLEFT", 8, y); y = y - 28
+  p.nicks = {}
+  for g = 1, 8 do
+    local col, row = (g - 1) % 2, floor((g - 1) / 2)
+    local lt = UI:Text(c, "Group " .. g .. ":", "small"); lt:SetPoint("TOPLEFT", 12 + col * 270, y - row * 28 - 5)
+    local e = UI:Edit(c, 170, 22, "Group " .. g, function(self) S.HAG.setNick(g, self:GetText()); if S.HAG.LM.on then S.HAG.LM.refresh() end end)
+    e:SetPoint("TOPLEFT", 80 + col * 270, y - row * 28)
+    if e.SetMaxLetters then e:SetMaxLetters(24) end
+    e:SetScript("OnEscapePressed", function(self)             -- Escape = keep the old name
+      self.haCancel = true
+      local n = S.HAG.nicks()[g]; self:SetText(type(n) == "string" and n or "")
+      self:ClearFocus()
+    end)
+    e:HookScript("OnEditFocusLost", function(self)
+      if self.haCancel then self.haCancel = nil return end
+      S.HAG.setNick(g, self:GetText()); if S.HAG.LM.on then S.HAG.LM.refresh() end
+    end)
+    p.nicks[g] = e
+  end
+  y = y - 4 * 28 - 6
   p.status = UI:Text(c, "", "small"); p.status:SetPoint("TOPLEFT", 8, y); p.status:SetWidth(W - 50); p.status:SetJustifyH("LEFT")
   y = y - 40
   c:SetHeight(-y)
@@ -4230,6 +4881,10 @@ local function buildRaid(p)
       row.rank:SetShown(sp ~= "target" and sp ~= "none" and not (type(sp) == "string" and sp:sub(1, 5) == "cure:"))
     end
     self.magSide:SetValue(r.magSide); self.hotPos:SetValue(r.hotPos)
+    self.c_groupLabels:SetChecked(L().groupLabels and true or false)
+    for g, e in ipairs(self.nicks) do
+      if not e:HasFocus() then local n = S.HAG.nicks()[g]; e:SetText(type(n) == "string" and n or "") end
+    end
     local on = RAID.on()
     local st = "Raid mode is " .. (on and "|cff55ff55on|r" or "|cff888888off|r") .. " right now."
     if RAID.wrapWhy then st = st .. "\n|cffff7777Hover keys / magnifier refused:|r " .. RAID.wrapWhy end
@@ -4486,7 +5141,7 @@ hotReportBody = function(out)
   local found
   for _, b in ipairs(kids or {}) do
     local bu = b:GetAttribute("unit")
-    if bu and b:IsShown() and same(bu, u) then
+    if bu and b:IsVisible() and same(bu, u) then
       found = b
       local c = b.haHots
       out("frame %s: unit %s, size %sx%s, shown %s, visible %s", tostring(b:GetName()), tostring(bu), call(b, "GetWidth"), call(b, "GetHeight"),
@@ -4539,9 +5194,10 @@ hotReportBody = function(out)
   for k, c2 in pairs(counts) do parts[#parts + 1] = k .. "=" .. c2 end
   out("roles in the group: %s", table.concat(parts, ", "))
 end
-S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: healing frames with click casting and rank click areas", function(rest)
+S:AddCommand("heal", "[layout|check|test|preview|ladder|spells|hots]", "HealAssist: healing frames with click casting and rank click areas", function(rest)
   rest = S.Trim(rest or ""):lower()
   if rest == "preview" then S.HealAssistTest() return end
+  if rest == "layout" or rest == "move" then S.HAG.layout() return end
   if rest == "spells" then S:ShowHealAssistSpells() return end
   if rest == "hots" then S.HealAssistHotReport() return end
   if rest == "ladder" then if combat() then S:Print("HealAssist: after combat.") else S.HealAssistLadder() end return end
@@ -4551,7 +5207,7 @@ S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: hea
     l.selfTest = not l.selfTest
     if l.selfTest then l.on = true end
     if not anchor then buildFrames() else applyLayout() end
-    S:Print("HealAssist test frame " .. (l.selfTest and "|cff55ff55on|r - heal yourself on the TEST frame (drag the frames with Frames > unlock)." or "|cffff7777off|r."))
+    S:Print("HealAssist test frame " .. (l.selfTest and "|cff55ff55on|r - heal yourself on the TEST frame (move the frames with " .. CMD .. " layout)." or "|cffff7777off|r."))
     S:RefreshHealAssist()
     return
   end
@@ -4580,7 +5236,7 @@ S:AddCommand("heal", "[check|test|preview|ladder|spells|hots]", "HealAssist: hea
     if lc then print(string.format("  last cast check: asked Rank %s, game cast Rank %s (%s, by %s)", tostring(lc.want), tostring(lc.got), sname(lc.key), tostring(lc.by))) end
     for _, b in ipairs(kids) do
       local bu = b:GetAttribute("unit")
-      if b:IsShown() and bu then
+      if b:IsVisible() and bu then
         local pm, rm = S.HealAssistProbe(b), missingPct(bu)
         print(string.format("  probe %s: measures %s missing (game: %s)%s", tostring(try(UnitName, bu) or bu),
           pm and string.format("%.1f%%", pm) or "?", rm and string.format("%.1f%%", rm) or "?",

@@ -8,6 +8,12 @@ local _, S = ...
 if S.yield then return end
 S.Changelog = {
   { v = "next",
+    added = {
+      "Layout mode (Frames tab or /healassist layout): move your frames on a grid like EverArrow - each raid group is its own block, Ctrl or Shift + click picks several to drag together, and the party, 10, 20 and 40 sizes each keep their own layout, picked by your group size. It replaces Lock the frames and the drag bar.",
+      "Tanks at the top and healers at the bottom of every group - or the whole raid in one sorted list, or off (Frames tab, Sort).",
+      "Group names above each raid group, and you can give each group your own nickname (Raid tab).",
+      "Out of combat: keep the frames shown, fade them or hide them until a fight starts (Frames tab).",
+    },
     fixed = {
       "Alt + left click targets again, and so do the other target and menu clicks besides a plain left click (Ctrl + left click, right-click menus, raid hover keys) - the game had started ignoring them on frames.",
       "The debuff tint on the health bar is really see-through now: it stayed solid whatever Bar tint strength was set to.",

@@ -20,7 +20,7 @@ local function newFrame(kind, name, parent, template)
   function f:SetAttribute(k, v) self.__attr[k] = v; if self.__onattr then self:__onattr(k, v) end end
   function f:GetAttribute(k) return self.__attr[k] end
   function f:IsShown() return self.__shown end
-  function f:IsVisible() return self.__shown end
+  function f:IsVisible() local o = self; while type(o) == "table" do if not o.__shown then return false end o = o.__parent end return true end
   function f:Show() local was = self.__shown; self.__shown = true; if not was and self.__scripts and self.__scripts.OnShow then self.__scripts.OnShow(self) end end
   function f:Hide() local was = self.__shown; self.__shown = false; if was and self.__scripts and self.__scripts.OnHide then self.__scripts.OnHide(self) end end
   function f:SetShown(v) self.__shown = v and true or false end
@@ -96,9 +96,9 @@ local function newFrame(kind, name, parent, template)
   -- secure group header: build 40 kids on startingIndex -39
   if template == "SecureGroupHeaderTemplate" then
     f.__onattr = function(self, k, v)
-      if k == "startingIndex" and v == -39 and not rawget(self, "__kids") then
+      if k == "startingIndex" and type(v) == "number" and v < 0 and not rawget(self, "__kids") then
         self.__kids = {}
-        for i = 1, 40 do
+        for i = 1, 1 - v do
           local b = newFrame("Button", name .. "UnitButton" .. i, self, "SecureUnitButtonTemplate")
           b.__shown = false
           self.__attr["child" .. i] = b
@@ -110,6 +110,26 @@ local function newFrame(kind, name, parent, template)
   return f
 end
 CreateFrame = newFrame
+-- r51: state drivers ("[group:raid] show; hide", "[nocombat] hide; show") evaluated by the mock
+DRIVERS = {}
+local function evalDriver(cond)
+  for clause in (cond .. ";"):gmatch("%s*([^;]-)%s*;") do
+    local c, act = clause:match("^%[([^%]]*)%]%s*(%a+)$")
+    if not c then act = clause:match("^(%a+)$"); c = "" end
+    local okc = true
+    for part in c:gmatch("[^,]+") do
+      part = part:gsub("^%s+", ""):gsub("%s+$", "")
+      if part == "group:raid" then okc = okc and IsInRaid()
+      elseif part == "nocombat" then okc = okc and not InCombatLockdown()
+      elseif part == "combat" then okc = okc and InCombatLockdown() end
+    end
+    if okc and act then return act end
+  end
+  return "hide"
+end
+function RegisterStateDriver(f, kind, cond) DRIVERS[f] = cond; if evalDriver(cond) == "show" then f:Show() else f:Hide() end end
+function UnregisterStateDriver(f) DRIVERS[f] = nil end
+function UpdateDrivers() for f, cond in pairs(DRIVERS) do if evalDriver(cond) == "show" then f:Show() else f:Hide() end end end
 UIParent = newFrame("Frame", "UIParent")
 GameTooltip = newFrame("GameTooltip")
 STANDARD_TEXT_FONT = "x"

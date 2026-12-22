@@ -2,3 +2,4 @@
 .release/
 __pycache__/
 CHANGELOG.md
+texluac.out

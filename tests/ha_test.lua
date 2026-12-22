@@ -30,7 +30,7 @@ local function newFrame(kind, name, parent, template)
   function f:SetAttribute(k, v) self.__attr[k] = v; if self.__onattr then self:__onattr(k, v) end end
   function f:GetAttribute(k) return self.__attr[k] end
   function f:IsShown() return self.__shown end
-  function f:IsVisible() return self.__shown end
+  function f:IsVisible() local o = self; while type(o) == "table" do if not o.__shown then return false end o = o.__parent end return true end
   function f:Show() local was = self.__shown; self.__shown = true; if not was and self.__scripts and self.__scripts.OnShow then self.__scripts.OnShow(self) end end
   function f:Hide() local was = self.__shown; self.__shown = false; if was and self.__scripts and self.__scripts.OnHide then self.__scripts.OnHide(self) end end
   function f:SetShown(v) self.__shown = v and true or false end
@@ -134,9 +134,9 @@ local function newFrame(kind, name, parent, template)
   -- secure group header: build 40 kids on startingIndex -39
   if template == "SecureGroupHeaderTemplate" then
     f.__onattr = function(self, k, v)
-      if k == "startingIndex" and v == -39 and not rawget(self, "__kids") then
+      if k == "startingIndex" and type(v) == "number" and v < 0 and not rawget(self, "__kids") then
         self.__kids = {}
-        for i = 1, 40 do
+        for i = 1, 1 - v do
           local b = newFrame("Button", name .. "UnitButton" .. i, self, "SecureUnitButtonTemplate")
           b.__shown = false
           self.__attr["child" .. i] = b
@@ -148,6 +148,26 @@ local function newFrame(kind, name, parent, template)
   return f
 end
 CreateFrame = newFrame
+-- r51: state drivers ("[group:raid] show; hide", "[nocombat] hide; show") evaluated by the mock
+DRIVERS = {}
+local function evalDriver(cond)
+  for clause in (cond .. ";"):gmatch("%s*([^;]-)%s*;") do
+    local c, act = clause:match("^%[([^%]]*)%]%s*(%a+)$")
+    if not c then act = clause:match("^(%a+)$"); c = "" end
+    local okc = true
+    for part in c:gmatch("[^,]+") do
+      part = part:gsub("^%s+", ""):gsub("%s+$", "")
+      if part == "group:raid" then okc = okc and IsInRaid()
+      elseif part == "nocombat" then okc = okc and not InCombatLockdown()
+      elseif part == "combat" then okc = okc and InCombatLockdown() end
+    end
+    if okc and act then return act end
+  end
+  return "hide"
+end
+function RegisterStateDriver(f, kind, cond) DRIVERS[f] = cond; if evalDriver(cond) == "show" then f:Show() else f:Hide() end end
+function UnregisterStateDriver(f) DRIVERS[f] = nil end
+function UpdateDrivers() for f, cond in pairs(DRIVERS) do if evalDriver(cond) == "show" then f:Show() else f:Hide() end end end
 UIParent = newFrame("Frame", "UIParent")
 GameTooltip = newFrame("GameTooltip")
 STANDARD_TEXT_FONT = "x"
@@ -236,8 +256,11 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 50, "revision line registered")
+check(S.rev == 51, "revision line registered")
 
+-- the mock header can't lay frames out, so the r51 "role sort failed" fallback is tested on its own (r51 block)
+local realRoleCheck = S.HAG.roleCheck
+S.HAG.roleCheck = function() end
 listen("LOGIN")
 local header = _G.CC_HealAssistGroup
 check(header ~= nil, "header built")
@@ -1382,6 +1405,223 @@ do
     check(wb.haWashF.__a == 0.3, "r50: tint strength goes onto the wash frame's alpha: " .. tostring(wb.haWashF.__a))
     S.db.global.healAssist.look.dispelWash = 0.15; fire("PLAYER_REGEN_ENABLED")
   end
+end
+
+-- r51: raid group blocks, role sort, per-size layouts, layout mode with multi-select, labels, out of combat
+do
+  local G = S.HAG
+  local LK = S.db.global.healAssist.look
+  local ORDER = "TANK,DAMAGER,NONE,HEALER"
+  local oldRaid, oldNum, oldCtrl = IsInRaid, GetNumGroupMembers, IsControlKeyDown
+  inCombat = false
+  check(G and G.heads[8] ~= nil, "r51: 8 raid group headers built")
+  local okIdx = true
+  for g = 1, 8 do
+    local h = _G["CC_HealAssistG" .. g]
+    if not (h == G.heads[g] and h.__attr.groupFilter == tostring(g) and h.__attr.showRaid == true and h.__attr.startingIndex == 1 and #(G.kidsOf[g] or {}) == 5) then okIdx = false end
+    for i, b in ipairs(G.kidsOf[g] or {}) do if b.haIndex ~= 42 + (g - 1) * 5 + i then okIdx = false end end
+  end
+  check(okIdx, "r51: each group header filters its group, made its 5 buttons (index 43-82)")
+  -- sorting
+  check(header.__attr.groupBy == "ASSIGNEDROLE" and header.__attr.groupingOrder == ORDER, "r51: default sort - tanks top, healers bottom (main block)")
+  check(G.heads[1].__attr.groupBy == "ASSIGNEDROLE" and G.heads[1].__attr.groupingOrder == ORDER, "r51: default sort inside each raid group")
+  LK.sortScope = "off"; S.HealAssistLayout()
+  check(header.__attr.groupBy == "GROUP" and G.heads[1].__attr.groupBy == nil, "r51: sort off - group order again")
+  LK.sortScope = "group"; S.HealAssistLayout()
+  check(header.__attr.groupBy == "ASSIGNEDROLE", "r51: sort back on")
+  -- which block shows: state drivers
+  check(DRIVERS[header] == "[group:raid] hide; show" and DRIVERS[G.heads[2]] == "[group:raid] show; hide", "r51: drivers - party block outside raids, group blocks in raids")
+  check(header:IsShown() and not G.heads[1]:IsShown(), "r51: in a party the main block shows, groups don't")
+  IsInRaid = function() return true end
+  GetNumGroupMembers = function() return 15 end
+  UpdateDrivers()
+  check(not header:IsShown() and G.heads[1]:IsShown() and G.heads[8]:IsShown(), "r51: in a raid the group blocks show (the state driver picks them)")
+  check(G.sizeKey() == "20", "r51: 15 people = the 20 layout")
+  fire("GROUP_ROSTER_UPDATE")
+  check(G.lastKey == "20", "r51: roster change applies that size's layout")
+  LK.sortScope = "raid"; S.HealAssistLayout(); UpdateDrivers()
+  check(DRIVERS[header] == "show" and DRIVERS[G.heads[1]] == "hide" and header:IsShown() and not G.heads[1]:IsShown(), "r51: whole-raid sort - one block")
+  LK.sortScope = "group"; S.HealAssistLayout(); UpdateDrivers()
+  -- the hidden main block's old buttons don't count (IsVisible)
+  local mk = header.__kids[1]; mk.__shown = true; mk.__attr.unit = "party1"
+  local gk = G.kidsOf[1][1]; gk.__shown = true; gk.__attr.unit = "raid1"
+  units.raid1 = { name = "Raidtank", hp = 500, max = 1000, x = 1, y = 1 }
+  S.HealAssistTick()
+  check(G.anyVisible(), "r51: tick runs with only group blocks shown")
+  -- labels
+  LK.groupLabels = true
+  S.HealAssistTick()
+  local lbl = G.anchors[1].lbl
+  check(lbl:IsShown() and lbl:GetText() == "Group 1", "r51: group name above group 1: " .. tostring(lbl:GetText()))
+  check(not G.anchors[2].lbl:IsShown(), "r51: empty group has no name shown")
+  G.setNick(1, "  Main tanks  ")
+  S.HealAssistTick()
+  check(lbl:GetText() == "Main tanks", "r51: nickname replaces it (trimmed): " .. tostring(lbl:GetText()))
+  G.setNick(1, "   ")
+  check(G.nick(1) == "Group 1" and LK.groupNick[1] == nil, "r51: blank nickname = Group 1 again")
+  LK.groupLabels = false; S.HealAssistTick()
+  check(not lbl:IsShown(), "r51: names off")
+  LK.groupLabels = true
+  -- per-size spots
+  local x1, y1, st1 = G.spot("20", "g1")
+  local x2, y2 = G.spot("20", "g2")
+  check(not st1 and x2 > x1 and y2 == y1, "r51: default spots side by side (" .. x1 .. " / " .. x2 .. ")")
+  local at3
+  local ga3 = _G.CC_HealAssistGA3
+  function ga3:SetPoint(p, rel, rp, x, y) at3 = { p, rel, rp, x, y } end
+  G.store("20", "g3", 500.4, 400.6)
+  S.HealAssistLayout()
+  check(at3 and at3[1] == "TOPLEFT" and at3[2] == UIParent and at3[3] == "BOTTOMLEFT" and at3[4] == 500 and at3[5] == 401, "r51: stored spot used for group 3 in the 20 layout")
+  local x40, _, st40 = G.spot("40", "g3")
+  check(not st40 and x40 ~= 500, "r51: the 40 layout keeps its own spots")
+  -- fade / hide out of combat
+  local alpha
+  local anc = _G.CC_HealAssistAnchor
+  function anc:SetAlpha(a) alpha = a end
+  LK.combatVis = "fade"; S.HealAssistLayout()
+  check(alpha == 0.35, "r51: fade out of combat: " .. tostring(alpha))
+  fire("PLAYER_REGEN_DISABLED")
+  check(alpha == 1, "r51: full in combat")
+  fire("PLAYER_REGEN_ENABLED")
+  check(alpha == 0.35, "r51: fades again after the fight")
+  LK.combatVis = "hide"; S.HealAssistLayout(); UpdateDrivers()
+  check(DRIVERS[G.heads[1]] == "[nocombat] hide; [group:raid] show; hide" and not G.heads[1]:IsShown() and alpha == 1, "r51: hide out of combat: " .. tostring(DRIVERS[G.heads[1]]))
+  inCombat = true; UpdateDrivers()
+  check(G.heads[1]:IsShown(), "r51: shows in combat")
+  inCombat = false; UpdateDrivers()
+  LK.combatVis = "off"; S.HealAssistLayout(); UpdateDrivers()
+  check(G.heads[1]:IsShown() and DRIVERS[G.heads[1]] == "[group:raid] show; hide", "r51: always shown again")
+  -- layout mode
+  inCombat = true; G.layout(true)
+  check(not G.LM.on, "r51: no layout mode in combat")
+  inCombat = false
+  commands.heal("layout")
+  local LM = G.LM
+  check(LM.on and LM.k == "20" and #LM.shown == 8 and LM.shown[1].id == "g1" and LM.shown[8].id == "g8", "r51: layout mode - all 8 group blocks for the 20 layout")
+  check(not LM.shown[4].label:GetText():find("spare") and LM.shown[5].label:GetText():find("spare in a 20"), "r51: groups 5-8 marked spare in a 20: " .. LM.shown[5].label:GetText())
+  check(DRIVERS[header] == "hide" and DRIVERS[G.heads[1]] == "hide", "r51: real frames step aside in layout mode")
+  local m1, m2, m3 = LM.shown[1], LM.shown[2], LM.shown[3]
+  m1.__scripts.OnClick(m1)
+  check(LM.sel.g1 and not LM.sel.g2, "r51: click picks one block")
+  IsControlKeyDown = function() return true end
+  m2.__scripts.OnClick(m2)
+  check(LM.sel.g1 and LM.sel.g2 and not LM.sel.g3, "r51: Ctrl-click adds a block")
+  m3.__scripts.OnClick(m3); m3.__scripts.OnClick(m3)
+  check(not LM.sel.g3, "r51: Ctrl-click again drops it")
+  IsControlKeyDown = oldCtrl
+  -- drag g1: g2 comes along; both land snapped by the same amount
+  local followed
+  function m1:GetLeft() return 101 end; function m1:GetTop() return 203 end
+  function m2:GetLeft() return 300 end; function m2:GetTop() return 200 end
+  function m2:SetPoint(p, rel) if rel == m1 then followed = true end end
+  local moved
+  function m1:StartMoving() moved = true end
+  m1.__scripts.OnDragStart(m1)
+  check(moved and followed, "r51: dragging one picked block moves the others with it")
+  m1.__scripts.OnDragStop(m1)
+  local t = LK.layouts["20"]
+  check(t.g1[1] == 96 and t.g1[2] == 208 and t.g2[1] == 295 and t.g2[2] == 205, "r51: dropped on the grid, the pick kept together: " ..
+    tostring(t.g1[1]) .. "," .. tostring(t.g1[2]) .. " " .. tostring(t.g2[1]) .. "," .. tostring(t.g2[2]))
+  check(t.g3[1] == 500, "r51: the unpicked block stays")
+  m1.__scripts.OnClick(m1)
+  check(LM.sel.g1 and LM.sel.g2, "r51: the click that ends a drag doesn't change the pick")
+  -- other sizes
+  LM.box.sizes["5"].click()
+  check(LM.k == "5" and #LM.shown == 1 and LM.shown[1].id == "main" and not m2:IsShown(), "r51: party layout = one block")
+  LM.box.sizes["40"].click()
+  check(#LM.shown == 8, "r51: 40 layout = 8 group blocks")
+  LM.box.sizes["20"].click()
+  fire("PLAYER_REGEN_DISABLED")
+  check(not LM.on and not LM.root:IsShown(), "r51: combat closes layout mode")
+  fire("PLAYER_REGEN_ENABLED"); UpdateDrivers()
+  check(G.heads[1]:IsShown() and DRIVERS[G.heads[1]] == "[group:raid] show; hide", "r51: frames back after layout mode")
+  G.layout(true); LM.box:Hide()
+  check(not LM.on, "r51: Escape (panel hidden) leaves layout mode")
+  IsInRaid, GetNumGroupMembers = oldRaid, oldNum
+  mk.__shown = false; mk.__attr.unit = nil; gk.__shown = false; gk.__attr.unit = nil
+  S.HealAssistLayout(); UpdateDrivers()
+  check(header:IsShown() and not G.heads[1]:IsShown() and G.lastKey == "5", "r51: back in a party")
+end
+
+-- r51 review fixes
+do
+  local G = S.HAG
+  local LK = S.db.global.healAssist.look
+  local oldRaid, oldNum = IsInRaid, GetNumGroupMembers
+  inCombat = false
+  -- the raid starts where the party block was put; party-time group spots = the 10 layout's
+  LK.layouts = {}
+  G.store("5", "main", 100, 700)
+  local mx, my = G.spot("40", "main")
+  check(mx == 100 and my == 700, "r51: raid main spot falls back to the party block's spot")
+  local at3; local ga3 = _G.CC_HealAssistGA3
+  function ga3:SetPoint(p, rel, rp, x, y) at3 = { x, y } end
+  S.HealAssistLayout()
+  local x10, y10 = G.spot("10", "g3")
+  check(G.lastKey == "5" and at3 and at3[1] == x10 and at3[2] == y10, "r51: in a party the group blocks wait at the 10 layout's spots")
+  LK.scale = 2; S.HealAssistLayout()
+  x10, y10 = G.spot("10", "g3")
+  check(at3[1] == x10 / 2 and at3[2] == y10 / 2, "r51: spots are kept in screen units (scale 2 halves the offsets)")
+  LK.scale = 1; S.HealAssistLayout()
+  -- letters, not bytes
+  G.setNick(2, string.rep("\195\169", 30))
+  check(#LK.groupNick[2] == 48, "r51: a nickname keeps 24 letters, accents whole: " .. #LK.groupNick[2] .. " bytes")
+  G.setNick(2, "")
+  -- a unit-less button gets real clicks at the pull (someone joins in combat / a group block the game fills then)
+  IsInRaid = function() return true end
+  GetNumGroupMembers = function() return 8 end
+  S.HealAssistLayout(); UpdateDrivers()
+  local gb = G.kidsOf[2][1]
+  gb.__attr.unit = nil
+  fire("PLAYER_REGEN_DISABLED")
+  check(gb.__attr.type1 ~= nil and gb.__attr.type1 ~= "none", "r51: empty button has its left click ready at the pull: " .. tostring(gb.__attr.type1))
+  fire("PLAYER_REGEN_ENABLED")
+  check(gb.__attr["ha-blind"] == nil, "r51: the stand-in isn't measured as a person")
+  -- Hide out of combat: the blocks are shown by hand at the pull, before the lock
+  LK.combatVis = "hide"; S.HealAssistLayout(); UpdateDrivers()
+  check(not G.heads[1]:IsShown() and not header:IsShown(), "r51: hidden out of combat")
+  fire("PLAYER_REGEN_DISABLED")
+  check(G.heads[1]:IsShown() and G.heads[8]:IsShown() and not header:IsShown(), "r51: pull shows the raid group blocks before the lock (game fills them in)")
+  fire("PLAYER_REGEN_ENABLED"); UpdateDrivers()
+  check(not G.heads[1]:IsShown(), "r51: hidden again after the fight")
+  -- Fade + test mode at the pull: full alpha for the fight
+  local alpha; local anc = _G.CC_HealAssistAnchor
+  function anc:SetAlpha(a) alpha = a end
+  LK.combatVis = "fade"; S.HealAssistLayout()
+  S.HealAssistTest(true)
+  fire("PLAYER_REGEN_DISABLED")
+  check(alpha == 1 and not S.HealAssistTestOn(), "r51: test mode ends at the pull and the frames are at full strength: " .. tostring(alpha))
+  fire("PLAYER_REGEN_ENABLED")
+  check(alpha == 0.35, "r51: and fade after")
+  LK.combatVis = "off"; S.HealAssistLayout(); UpdateDrivers()
+  -- roles hidden from addons: the role sort lays nothing out -> plain group order, once
+  IsInRaid, GetNumGroupMembers = oldRaid, oldNum
+  S.HealAssistLayout(); UpdateDrivers()
+  local c1 = header.__attr.child1
+  c1.__attr.unit = "party1"
+  realRoleCheck()
+  check(not G.roleBroken, "r51: frames laid out - role sort kept")
+  c1.__attr.unit = nil
+  local np = #S.printed
+  realRoleCheck()
+  check(G.roleBroken and header.__attr.groupBy == "GROUP" and #S.printed == np + 1, "r51: nothing laid out - back to group order with a note")
+  realRoleCheck()
+  check(#S.printed == np + 1, "r51: the note comes once")
+  G.roleBroken = nil; S.HealAssistLayout()
+  check(header.__attr.groupBy == "ASSIGNEDROLE", "r51: role sort back after a reset")
+  -- layout mode closed while a block is being dragged keeps where it is
+  IsInRaid = function() return true end; GetNumGroupMembers = function() return 25 end
+  S.HealAssistLayout()
+  G.layout(true)
+  local m = G.LM.shown[1]
+  function m:GetLeft() return 64 end; function m:GetTop() return 640 end
+  m.__scripts.OnClick(m)
+  m.__scripts.OnDragStart(m)
+  G.layout(false)
+  local t = LK.layouts["40"]
+  check(t and t.g1 and t.g1[1] == 64 and t.g1[2] == 640 and not m.haMoving, "r51: leaving mid-drag drops the block where it is")
+  IsInRaid, GetNumGroupMembers = oldRaid, oldNum
+  S.HealAssistLayout(); UpdateDrivers()
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)
