@@ -256,7 +256,7 @@ S.report = function(e) print("REPORT: " .. tostring(e)) end
 -- load
 local chunk = assert(loadfile(arg[1] or "HealAssist.lua"))
 chunk("CommandCenter", S)
-check(S.rev == 51, "revision line registered")
+check(S.rev == 52, "revision line registered")
 
 -- the mock header can't lay frames out, so the r51 "role sort failed" fallback is tested on its own (r51 block)
 local realRoleCheck = S.HAG.roleCheck
@@ -1622,6 +1622,62 @@ do
   check(t and t.g1 and t.g1[1] == 64 and t.g1[2] == 640 and not m.haMoving, "r51: leaving mid-drag drops the block where it is")
   IsInRaid, GetNumGroupMembers = oldRaid, oldNum
   S.HealAssistLayout(); UpdateDrivers()
+end
+-- r52: Discipline Priest - Power Word: Shield, Penance, and the Weakened Soul button
+do
+  local oldClass, oldGSI, oldAuras = UnitClass, GetSpellInfo, C_UnitAuras
+  UnitClass = function() return "Priest", "PRIEST" end
+  for _, id in ipairs({ 2050, 17, 592, 402174 }) do known[id] = true end
+  NAMES[2050] = "Lesser Heal"; NAMES[17] = "Power Word: Shield"; NAMES[592] = "Power Word: Shield"; NAMES[402174] = "Penance"
+  GetSpellInfo = function(x)
+    if x == "Penance" then return "Penance", nil, 1, 0, 0, 0, 402174 end
+    if x == "Lesser Heal" then return "Lesser Heal", nil, 1, 0, 0, 0, 2050 end
+    return oldGSI(x)
+  end
+  local pa = { party1 = {} }
+  C_UnitAuras = { GetAuraDataByIndex = function(u, i) return pa[u] and pa[u][i] end }
+  local lk = S.db.global.healAssist.look
+  local oldEngine, oldDispel, oldIdle = lk.dispelEngine, lk.dispel, lk.dispelIdle
+  lk.dispel = "right"; lk.dispelEngine = false
+  fire("SPELLS_CHANGED"); fire("PLAYER_REGEN_ENABLED")
+  local pw, pen = S.HealAssistRanksForTest("PWS"), S.HealAssistRanksForTest("PEN")
+  check(#pw == 2, "r52: Power Word: Shield ranks known (" .. #pw .. ")")
+  check(#pen == 1, "r52: Penance known (" .. #pen .. ")")
+  local list = S.HealAssistDispelButtonsList()
+  local ws
+  for _, e in ipairs(list) do if e.aura == "Weakened Soul" then ws = e end end
+  check(ws and ws.id == 2050 and ws.auraIDs[6788], "r52: Weakened Soul button casts Lesser Heal (Rank 1) by default")
+  local cur, def = S.HealAssistAuraCureSpell("Weakened Soul")
+  check(cur == "Lesser Heal(Rank 1)" and def == cur, "r52: default spell for the Weakened Soul button")
+  local pb = kid("party1")
+  S.HealAssistDispelButtons(pb)
+  local wd
+  for _, d in ipairs(pb.haDispel or {}) do if d:IsShown() and d.haInfo and d.haInfo.aura then wd = d end end
+  check(wd and wd.__attr.spell1 == 2050 and wd.__attr.unit == "party1", "r52: the button on the frame casts Lesser Heal Rank 1 on them")
+  lk.dispelIdle = 0.3
+  if wd then function wd:SetAlpha(a) self.__alpha = a end end
+  pb.haDebDirty = true; S.HealAssistTick()
+  local idleAlpha = wd and wd.__alpha
+  pa.party1 = { { spellId = 6788, name = "Weakened Soul" } }
+  fire("UNIT_AURA", "party1"); pb.haDebDirty = true; S.HealAssistTick()
+  check(idleAlpha == 0.3 and wd.__alpha == 1, "r52: the button lights up while they have Weakened Soul (" .. tostring(idleAlpha) .. " -> " .. tostring(wd and wd.__alpha) .. ")")
+  lk.dispelEngine = true
+  S.HealAssistAuraWatch(pb)
+  local w = wd and wd.haWatch
+  check(w and w.__gfilter == "HARMFUL" and w.__gcand and w.__gcand.includeSpellIDs and w.__gcand.includeSpellIDs[6788], "r52: the game watches Weakened Soul for the button")
+  S.HealAssistSetAuraCureSpell("Weakened Soul", "Power Word: Shield")
+  check(S.HealAssistAuraCureSpell("Weakened Soul") == "Power Word: Shield", "r52: Weakened Soul button spell can be changed")
+  list = S.HealAssistDispelButtonsList(); ws = nil
+  for _, e in ipairs(list) do if e.aura then ws = e end end
+  check(ws and ws.name == "Power Word: Shield", "r52: button now casts the picked spell")
+  S.HealAssistSetAuraCureSpell("Weakened Soul", "")
+  list = S.HealAssistDispelButtonsList(); ws = nil
+  for _, e in ipairs(list) do if e.aura then ws = e end end
+  check(ws == nil, "r52: empty spell = no Weakened Soul button")
+  S.HealAssistSetAuraCureSpell("Weakened Soul", "Lesser Heal(Rank 1)")
+  lk.dispelEngine, lk.dispel, lk.dispelIdle = oldEngine, oldDispel, oldIdle
+  UnitClass, GetSpellInfo, C_UnitAuras = oldClass, oldGSI, oldAuras
+  fire("SPELLS_CHANGED"); fire("PLAYER_REGEN_ENABLED")
 end
 print(errors == 0 and "ALL PASSED" or (errors .. " FAILED"))
 os.exit(errors == 0 and 0 or 1)

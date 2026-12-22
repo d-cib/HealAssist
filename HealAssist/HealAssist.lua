@@ -15,7 +15,7 @@
 -- standalone copy steps aside (S.yield) so the frames never show twice.
 local _, S = ...
 if S.yield then return end
-local REV = 51
+local REV = 52
 if S.ModuleRev then S:ModuleRev("HealAssist", REV) end
 S.HEALASSIST_REV = REV
 local CMD = S.HA_CMD or "/ccenter heal"     -- slash command shown in texts
@@ -52,6 +52,8 @@ local SPELLS = {
   FH    = { class = "PRIEST",  name = "Flash Heal",          ids = { 2061, 9472, 9473, 9474, 10915, 10916, 10917 } },
   RENEW = { class = "PRIEST",  name = "Renew",               hot = true, ids = { 139, 6074, 6075, 6076, 6077, 6078, 10927, 10928, 10929, 25315 } },
   POH   = { class = "PRIEST",  name = "Prayer of Healing",   ids = { 596, 996, 10960, 10961, 25316 }, group = "party", jumps = 5 },
+  PWS   = { class = "PRIEST",  name = "Power Word: Shield",  ids = { 17, 592, 600, 3747, 6065, 6066, 10898, 10899, 10900, 10901 } },
+  PEN   = { class = "PRIEST",  name = "Penance",             ids = { 402174 }, byName = true },                   -- rune (rank 1 = the rune id); other ids found by name
   HT    = { class = "DRUID",   name = "Healing Touch",       ids = { 5185, 5186, 5187, 5188, 5189, 6778, 8903, 9758, 9888, 9889, 25297 } },
   RG    = { class = "DRUID",   name = "Regrowth",            hot = true, ids = { 8936, 8938, 8939, 8940, 8941, 9750, 9856, 9857, 9858 } },
   WG    = { class = "DRUID",   name = "Wild Growth",         hot = true, ids = { 408120, 1238214, 1238215 } },     -- WoW Forever (rank 1 = the rune id, as EllesmereUI's presets)
@@ -59,7 +61,7 @@ local SPELLS = {
   HL    = { class = "PALADIN", name = "Holy Light",          ids = { 635, 639, 647, 1026, 1042, 3472, 10328, 10329, 25292 } },
   FOL   = { class = "PALADIN", name = "Flash of Light",      ids = { 19750, 19939, 19940, 19941, 19942, 19943 } },
 }
-local ORDER = { "HW", "LHW", "CH", "RT", "GH", "HEAL", "LH", "FH", "RENEW", "POH", "HT", "RG", "REJ", "WG", "HL", "FOL" }
+local ORDER = { "HW", "LHW", "CH", "RT", "GH", "HEAL", "LH", "FH", "RENEW", "POH", "PWS", "PEN", "HT", "RG", "REJ", "WG", "HL", "FOL" }
 -- auras that heal over time but aren't a spell above (other spell IDs of the same effect):
 -- Riptide / Wild Growth's Season of Discovery IDs, Prayer of Mending's buff on its target (Forever + SoD)
 local HOT_AURAS = { 408521, 408120, 1240848, 1240849, 401877,
@@ -111,6 +113,14 @@ local function knownID(id)
   return false
 end
 
+-- the spell ID you know under this name (nil: not known)
+local function knownByName(name)
+  if not name then return nil end
+  local id
+  if C_Spell and C_Spell.GetSpellInfo then local t = try(C_Spell.GetSpellInfo, name); if type(t) == "table" and not isSecret(t.spellID) then id = t.spellID end end
+  if not id and GetSpellInfo then local _, _, _, _, _, _, x = try(GetSpellInfo, name); id = x end
+  if id and knownID(id) then return id end
+end
 -- spellbook: { [lower name] = { [rank] = spellID } } for spells with "Rank N"
 local function rankOf(sub, id)
   local r = type(sub) == "string" and tonumber(sub:match("(%d+)")) or nil
@@ -174,6 +184,11 @@ local function buildRanks()
     if sp.custom and next(by) == nil and sp.baseID then
       -- a spell without ranks (Cleanse, Power Word: Shield...) or one the spellbook lists without "Rank N"
       by[1] = sp.baseID; unranked = true
+    end
+    if sp.byName and not b then
+      -- a rune spell the spellbook lists without "Rank N" (Penance): one rank, maybe under another ID
+      if next(by) == nil then by[1] = knownByName(name) or knownByName(sp.name) end
+      unranked = next(by) ~= nil
     end
     local list = {}
     for r in pairs(by) do list[#list + 1] = r end
@@ -462,7 +477,7 @@ local function resolve(b, u, forCombat)
     local list = S.HealAssistDispelButtonsList and S.HealAssistDispelButtonsList() or {}
     for _, c in ipairs(list) do
       if not b.cure or c.name == b.cure or (S.HealAssistCureBase and S.HealAssistCureBase(c) == b.cure) then
-        return "spell", (L().castBy == "name") and c.name or c.id, c.name .. " |cffaaaaaa(" .. c.typeList .. ")|r"
+        return "spell", (L().castBy == "name" or not c.id) and c.name or c.id, c.name .. " |cffaaaaaa(" .. c.typeList .. ")|r"
       end
     end
     return "none", nil, tostring(b.cure or "Cure") .. " |cffff5555(not learned)|r"
@@ -1057,7 +1072,8 @@ local ROLES = {
 RAID.ROLES = ROLES
 -- test mode's made-up debuffs: a classic icon per type
 RAID.FAKE_DEB = { Magic = "Interface\\Icons\\Spell_Holy_DispelMagic", Curse = "Interface\\Icons\\Spell_Shadow_CurseOfTounges",
-  Poison = "Interface\\Icons\\Spell_Nature_CorrosiveBreath", Disease = "Interface\\Icons\\Spell_Nature_NullifyDisease" }
+  Poison = "Interface\\Icons\\Spell_Nature_CorrosiveBreath", Disease = "Interface\\Icons\\Spell_Nature_NullifyDisease",
+  ["Weakened Soul"] = "Interface\\Icons\\Spell_Holy_AshesToAshes" }
 -- the game's own role atlases, as EllesmereUI uses on WoW Forever (the old LFG texture file draws nothing
 -- there - seen in game 2026-12-19); the first one this client knows wins, else the texture above
 local ROLE_ATLAS = {
@@ -1737,13 +1753,36 @@ local DISPELS = {     -- per class, best first for each type
   MAGE    = { { name = "Remove Lesser Curse", ids = { 475 }, types = { Curse = true } } },
 }
 S.HEALASSIST_DISPELS = DISPELS
+-- r52: debuffs without a dispel type that still get a button: Weakened Soul (Power Word: Shield's
+-- debuff). The button casts the spell picked on the Auras tab - Lesser Heal (Rank 1) unless changed,
+-- empty = no button - and lights up while they have it (in combat too, with the game drawing).
+-- (kept on the class's cure list: ipairs over the cures never sees them)
+DISPELS.PRIEST.auras = { { aura = "Weakened Soul", ids = { 6788 }, cast = "Lesser Heal(Rank 1)", color = { 0.95, 0.85, 0.45 } } }
+function S.HealAssistAuraCures() local d = DISPELS[myClass()]; return d and d.auras or {} end
+-- the spell an aura's button casts: the player's pick (saved per class), else the default
+function S.HealAssistAuraCureSpell(aura)
+  for _, e in ipairs(S.HealAssistAuraCures()) do
+    if e.aura == aura then
+      local t = CL().auraCure
+      t = type(t) == "table" and t[aura] or nil
+      if type(t) ~= "string" then t = e.cast end
+      return (t:gsub("^%s+", ""):gsub("%s+$", "")), e.cast
+    end
+  end
+end
+-- the aura cure (its debuff's name) a debuff is, by spell ID or name; nil: none of them
+function S.HealAssistAuraOf(id, name)
+  for _, e in ipairs(S.HealAssistAuraCures()) do
+    if name ~= nil and name == e.aura then return e.aura end
+    for _, x in ipairs(e.ids) do if x == id then return e.aura end end
+  end
+end
 local dispelCache
-local function knownByName(name)
-  if not name then return nil end
-  local id
-  if C_Spell and C_Spell.GetSpellInfo then local t = try(C_Spell.GetSpellInfo, name); if type(t) == "table" and not isSecret(t.spellID) then id = t.spellID end end
-  if not id and GetSpellInfo then local _, _, _, _, _, _, x = try(GetSpellInfo, name); id = x end
-  if id and knownID(id) then return id end
+function S.HealAssistSetAuraCureSpell(aura, text)
+  local c = CL()
+  c.auraCure = type(c.auraCure) == "table" and c.auraCure or {}
+  c.auraCure[aura] = (tostring(text or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+  dispelCache = nil
 end
 -- the cure buttons your class has right now: { { name, id, icon, types, typeList } }
 local function dispelButtons()
@@ -1770,6 +1809,33 @@ local function dispelButtons()
     for _, x in ipairs(DTYPES) do if btn.types[x] then t[#t + 1] = x end end
     btn.typeList = table.concat(t, ", ")
   end
+  -- aura buttons (Weakened Soul): "Name(Rank N)" casts that rank (by ID unless casting by name);
+  -- a plain name casts it as the game picks. Shown only while you know that spell (that rank).
+  for _, e in ipairs(S.HealAssistAuraCures()) do
+    local text = S.HealAssistAuraCureSpell(e.aura)
+    local nm, r = text:match("^(.-)%s*%(%s*[Rr]ank%s*(%d+)%s*%)$")
+    local id
+    if r then
+      for _, key in ipairs(classKeys()) do
+        local R = ranks(key)
+        if R and (R.name:lower() == nm:lower() or SPELLS[key].name:lower() == nm:lower()) then id = R.byRank[tonumber(r)] end
+      end
+      id = id or knownByName(text)
+    end
+    local have = id or (not r and text ~= "" and knownByName(text)) or nil
+    if not have and not r and text ~= "" then
+      for _, key in ipairs(classKeys()) do
+        local R = ranks(key)
+        if R and R.max and (R.name:lower() == text:lower() or SPELLS[key].name:lower() == text:lower()) then have = R.byRank[R.max] end
+      end
+    end
+    if have then
+      local ids = {}
+      for _, x in ipairs(e.ids) do ids[x] = true end
+      out[#out + 1] = { name = text, base = e.aura, id = id, icon = spellIcon(have), types = { [e.aura] = true },
+        typeList = e.aura, aura = e.aura, auraIDs = ids, color = e.color }
+    end
+  end
   dispelCache = out
   return out
 end
@@ -1785,15 +1851,17 @@ local function readDebuffs(u)
       local ok, a = pcall(C_UnitAuras.GetAuraDataByIndex, u, i, "HARMFUL")
       if not ok then return nil end
       if a == nil then break end
-      local ok2, v = pcall(function() return a.dispelName end)
+      local ok2, v, sid, an = pcall(function() return a.dispelName, a.spellId, a.name end)
       if not ok2 or isSecret(v) then return nil end
       t = v
+      if not isSecret(sid) and not isSecret(an) then local x = S.HealAssistAuraOf(sid, an); if x then out[x] = true end end
     elseif UnitDebuff then
-      local ok, name, _, _, dtype = pcall(UnitDebuff, u, i)
+      local ok, name, _, _, dtype, _, _, _, _, _, sid = pcall(UnitDebuff, u, i)
       if not ok then return nil end
       if not name then break end
       if isSecret(dtype) then return nil end
       t = dtype
+      if not isSecret(name) and not isSecret(sid) then local x = S.HealAssistAuraOf(sid, name); if x then out[x] = true end end
     else return nil end
     if type(t) == "string" and DCOLOR[t] then out[t] = true end
   end
@@ -1806,7 +1874,8 @@ local function dispelTooltip(d)
   if not info then return end
   GameTooltip:SetOwner(d, "ANCHOR_RIGHT")
   GameTooltip:AddLine(info.name, 1, 0.82, 0)
-  GameTooltip:AddLine("Removes: " .. info.typeList, 1, 1, 1)
+  if info.aura then GameTooltip:AddLine("For: " .. info.aura .. " (pick the spell on the Auras tab)", 1, 1, 1)
+  else GameTooltip:AddLine("Removes: " .. info.typeList, 1, 1, 1) end
   GameTooltip:AddLine("Lights up when they have one (out of combat - the game hides debuffs in a fight).", 0.6, 0.6, 0.6, true)
   GameTooltip:Show()
 end
@@ -1859,8 +1928,9 @@ function S.HealAssistDispelButtons(b)
     d.haInfo, d.haTypes = info, info.types
     if not b.fakeIndex then
       setAttr(d, "unit", b:GetAttribute("unit"))
-      setAttr(d, "type1", "spell"); setAttr(d, "spell1", info.name)
-      setAttr(d, "type2", "spell"); setAttr(d, "spell2", info.name)
+      local spell = (info.aura and info.id and L().castBy ~= "name") and info.id or info.name
+      setAttr(d, "type1", "spell"); setAttr(d, "spell1", spell)
+      setAttr(d, "type2", "spell"); setAttr(d, "spell2", spell)
     end
     d:Show()
   end
@@ -2166,7 +2236,7 @@ local function makeRow(b, gk, size, n, filter, pos, ids, dress, gap)
     local right = not pos:find("RIGHT")
     pcall(setG, c, right and FD.Right or FD.Left, pos:find("BOTTOM") and FD.Up or FD.Down)
   end
-  c:SetFrameLevel(b.hp:GetFrameLevel() + 5)
+  c:SetFrameLevel((b.hp or b):GetFrameLevel() + 5)
   -- the order EllesmereUI's raid frames use on WoW Forever (its working HoT "chains"): declare the group
   -- empty (count 0, default sort), then set its spell list, switch it on and give it its count
   -- (a client without those setters gets the group the old way: count and spell list inline)
@@ -2194,6 +2264,24 @@ local function makeHots(b, size, n, filter, pos)
   if hotCache.n == 0 or engine.hotFail then return nil end
   local c, why = makeRow(b, "hahots", size, n, filter, pos, ids, dressHot)
   if not c and why ~= "no container" then engine.hotFail, engine.hotWhy = true, why end   -- refused once = for good
+  return c
+end
+-- r52: glow on an aura button (Weakened Soul): a one-icon row over the button that only lets that
+-- debuff's spell IDs in (typeless, so the dispellable slot of the other cure buttons never sees it)
+local function makeAuraCureWatch(d, info)
+  if engine.auraCureFail then return nil end
+  local size = max(8, floor(d:GetWidth() or 16))
+  local col = info.color or { 1, 1, 1 }
+  local c, why = makeRow(d, "hacure", size, 1, "HARMFUL", "CENTER", info.auraIDs, function(btn, sz)
+    pcall(btn.SetSize, btn, sz, sz)
+    pcall(btn.EnableMouse, btn, false)
+    if btn.SetMouseClickEnabled then pcall(btn.SetMouseClickEnabled, btn, false) end
+    if btn.SetMouseMotionEnabled then pcall(btn.SetMouseMotionEnabled, btn, false) end
+    local glow = btn:CreateTexture(nil, "OVERLAY")
+    glow:SetPoint("TOPLEFT", -2, 2); glow:SetPoint("BOTTOMRIGHT", 2, -2)
+    glow:SetTexture(WHITE); glow:SetBlendMode("ADD"); glow:SetVertexColor(col[1], col[2], col[3]); glow:SetAlpha(0.55)
+  end, 0)
+  if not c and why ~= "no container" then engine.auraCureFail = why end   -- refused once = for good
   return c
 end
 -- debuff icons: the heal-over-time look plus a border the game colours by the debuff's type
@@ -2303,7 +2391,9 @@ function S.HealAssistAuraWatch(b)
   local want = l.dispelEngine and (l.dispelColor or l.dispel ~= "off")
   if not want or engine.ok == false then
     if b.haWatch then b.haWatch:Hide() end
-    for _, d in ipairs(b.haDispel or EMPTY_W) do if d.haWatch then d.haWatch:Hide() end end
+    for _, d in ipairs(b.haDispel or EMPTY_W) do
+      if d.haWatch then if d.haWatch.haKey then hotSwitch(d.haWatch, false) else d.haWatch:Hide() end end
+    end
     return
   end
   local open = auraOpen()
@@ -2321,19 +2411,30 @@ function S.HealAssistAuraWatch(b)
   end
   for _, d in ipairs(b.haDispel or EMPTY_W) do
     if d:IsShown() and d.haTypes then
-      local sig = d.haInfo and d.haInfo.typeList or ""
-      if d.haWatch and d.haWatchSig ~= sig then d.haWatch:Hide(); d.haWatch = nil end
+      local info = d.haInfo
+      local sig = info and info.typeList or ""
+      if info and info.aura then sig = sig .. "|" .. tostring(d:GetWidth()) end   -- (an aura glow is sized to the button)
+      if d.haWatch and d.haWatchSig ~= sig then
+        if d.haWatch.haKey then hotSwitch(d.haWatch, false) else d.haWatch:Hide() end
+        d.haWatch, d.haWatchUnit = nil, nil
+      end
       if not d.haWatch then
-        if open then d.haWatch = makeCureWatch(d, d.haTypes); d.haWatchSig = sig else waitFor(b) end
+        if open then
+          if info and info.aura then d.haWatch = makeAuraCureWatch(d, info) else d.haWatch = makeCureWatch(d, d.haTypes) end
+          d.haWatchSig = sig
+        else waitFor(b) end
       end
       if d.haWatch then
-        d.haWatch:Show()
+        if not d.haWatch.haKey then d.haWatch:Show()
+        elseif not d.haWatch:IsShown() then hotSwitch(d.haWatch, true); d.haWatchUnit = nil end   -- (back on: a full read)
         if d.haWatchUnit ~= u then
           d.haWatchUnit = u; pcall(d.haWatch.SetUnit, d.haWatch, u)
           if d.haWatch.UpdateAllAuras then pcall(d.haWatch.UpdateAllAuras, d.haWatch) end
         end
       end
-    elseif d.haWatch then d.haWatch:Hide() end
+    elseif d.haWatch then
+      if d.haWatch.haKey then hotSwitch(d.haWatch, false) else d.haWatch:Hide() end
+    end
   end
 end
 end
@@ -2381,8 +2482,10 @@ local function paintDispel(b, u, fake)
     if d:IsShown() then
       local need
       for _, t in ipairs(DTYPES) do if d.haTypes and d.haTypes[t] and deb[t] then need = need or t end end
+      local aura = d.haInfo and d.haInfo.aura
+      if not need and aura and deb[aura] then need = aura end
       pcall(d.SetAlpha, d, (need or (eng and not b.haDeb)) and 1 or l.dispelIdle)
-      if need then local c = DCOLOR[need]; d.edge:SetColorTexture(c[1], c[2], c[3], 1) else d.edge:SetColorTexture(0, 0, 0, 0.9) end
+      if need then local c = DCOLOR[need] or d.haInfo.color or { 1, 1, 1 }; d.edge:SetColorTexture(c[1], c[2], c[3], 1) else d.edge:SetColorTexture(0, 0, 0, 0.9) end
     end
   end
 end
@@ -3314,10 +3417,13 @@ local function driftTest()
   if math.random() < 0.012 then
     for i = 1, test.size do local d = fakeData(i); d.hp = d.hp - d.max * (0.08 + math.random() * 0.17) end
   end
-  -- now and then a debuff (any type, so "only ones I can remove" shows too); fades after a while
+  -- now and then a debuff (any type, so "only ones I can remove" shows too; a priest also gets
+  -- Weakened Soul); fades after a while
+  local kinds = { "Magic", "Curse", "Poison", "Disease" }
+  for _, e in ipairs(S.HealAssistAuraCures()) do kinds[#kinds + 1] = e.aura end
   for i = 1, test.size do
     local d = fakeData(i)
-    if not d.debuff and math.random() < 0.006 then d.debuff = ({ "Magic", "Curse", "Poison", "Disease" })[math.random(1, 4)]; d.debuffT = 0 end
+    if not d.debuff and math.random() < 0.006 then d.debuff = kinds[math.random(1, #kinds)]; d.debuffT = 0 end
     if d.debuff then d.debuffT = (d.debuffT or 0) + 1; if d.debuffT > 140 then d.debuff = nil end end
     -- now and then a heal over time (shows the timer icons)
     local now = GetTime()
@@ -4668,6 +4774,16 @@ local function buildDispels(p)
     c:SetPoint("TOPLEFT", 16, y); y = y - 26
     return c
   end
+  -- r52: the spell the Weakened Soul button casts (priests; beside the first two switches)
+  local wsLabel = UI:Text(p, "Weakened Soul button casts:", "small"); wsLabel:SetPoint("TOPLEFT", 330, y - 3)
+  p.ws = UI:Edit(p, 240, 22, "Spell (empty = no button)", function(self, text)
+    S.HealAssistSetAuraCureSpell("Weakened Soul", text)
+    dispelCache = nil; applyLayout(); refreshAll(); if test.on then placeTest() end; p:Refresh()
+  end)
+  p.ws:SetPoint("TOPLEFT", 330, y - 22)
+  UI:Tip(p.ws, "Weakened Soul button", { "Power Word: Shield leaves Weakened Soul on its target. A button beside each bar lights up while they have it and casts this spell on them.",
+    "Any spell: a name, or \"Name(Rank N)\" for one rank. Default: Lesser Heal(Rank 1). Press Enter to save; leave it empty for no button." })
+  p.wsLabel = wsLabel
   p.c1 = chk("Colour the bar for a debuff", "dispelColor", "Poison green, curse purple, disease brown, magic blue.")
   p.c2 = chk("Write the debuff type on the bar", "dispelText")
   p.c3 = chk("Only debuffs my class can remove", "dispelMine")
@@ -4710,15 +4826,26 @@ local function buildDispels(p)
     self.h1:SetChecked(L().hots and true or false); self.hwho:SetValue(L().hotWho or "mine"); self.hpos:SetValue(L().hotPos or "TOPLEFT")
     self.hsize:SetValue(L().hotSize or 14); self.hmax:SetValue(L().hotMax or 3)
     self.d1:SetChecked(L().debuffs and true or false); self.dsize:SetValue(L().debuffSize or 14)
+    local ws = S.HealAssistAuraCureSpell("Weakened Soul")
+    self.ws:SetShown(ws ~= nil); self.wsLabel:SetShown(ws ~= nil)
+    if ws and not (self.ws.HasFocus and self.ws:HasFocus()) then self.ws:SetText(ws) end
     local lines = { "|cffffd100Your cures:|r" }
     local have = dispelButtons()
-    for _, info in ipairs(have) do lines[#lines + 1] = "|T" .. tostring(info.icon) .. ":16:16:0:0:64:64:5:59:5:59|t  " .. info.name .. "  |cffaaaaaa" .. info.typeList .. "|r" end
+    for _, info in ipairs(have) do lines[#lines + 1] = "|T" .. tostring(info.icon) .. ":16:16:0:0:64:64:5:59:5:59|t  " .. info.name .. "  |cffaaaaaa" .. (info.aura and ("for " .. info.aura) or info.typeList) .. "|r" end
     if #have == 0 then lines[#lines + 1] = (DISPELS[myClass()] and "|cff888888None learned yet.|r" or "|cff888888Your class has no cures.|r") end
     local all = {}
     for _, e in ipairs(DISPELS[myClass()] or {}) do
       local got = false
       for _, info in ipairs(have) do if info.name == (spellName(e.ids[1]) or e.name) then got = true end end
       if not got then all[#all + 1] = e.name end
+    end
+    for _, e in ipairs(S.HealAssistAuraCures()) do
+      local got = false
+      for _, info in ipairs(have) do if info.aura == e.aura then got = true end end
+      if not got then
+        local sp = S.HealAssistAuraCureSpell(e.aura)
+        all[#all + 1] = e.aura .. (sp == "" and " (no spell picked)" or (" (" .. sp .. " not learned)"))
+      end
     end
     if #all > 0 then lines[#lines + 1] = "|cff888888Not used / not learned: " .. table.concat(all, ", ") .. "|r" end
     local eng = S.HealAssistEngine
