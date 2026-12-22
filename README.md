@@ -11,8 +11,10 @@ HealAssist is also built into [Command Center](https://github.com/foreverfraddon
 - **Settings search:** a search box at the top of the settings window jumps to any setting.
 - **Rank zones:** the health bar is split into click areas, and each area casts its rank. This works in combat. WoW Forever hides health from addons, so nothing guesses the rank from health - the rank comes from where you click.
 - **Rank ladder:** Shift and Ctrl + left click are set to two ranks, and plain left click casts the rank by where you click on the bar. Letter badges on raid frames show which click fits the health you see.
+- **Priest spells:** Power Word: Shield and Penance can go on any click.
 - **Group heals:** Chain Heal, Prayer of Healing and Wild Growth can go on any click.
 - **Cure buttons:** there is one button per cure your class knows, stacked beside each bar.
+- **Weakened Soul button (Priest):** a button beside each bar lights up while that person has Weakened Soul. It casts Lesser Heal (Rank 1), or a spell you pick on the Auras tab.
 - **Debuff colours:** the bar takes the debuff's colour, the type is written on it, and the cure button that fits lights up. The game draws these through its aura containers, so they work in combat.
 - **Custom spells:** you can add spells, so any class can use HealAssist.
 - **Classes without heals:**
